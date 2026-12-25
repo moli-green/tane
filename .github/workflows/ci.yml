@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-sim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Tane compiler & runtime
+        run: cargo build --release --locked
+      - name: Run deterministic simulations & tests
+        run: |
+          ./target/release/tane test examples/rover_sim.tane --seeds 1..50
+          ./target/release/tane sim os/main.tane --seed 42
+          ./target/release/tane sim os/tests/danmaku_playtest.tane --seed 42
+          ./target/release/tane sim games/blackbox_demo.tane --seed 777
+      - name: Verify headless framebuffer capture
+        run: |
+          ./target/release/tane frame os/main.tane --seed 42 --type "run plat" --ticks 5 --json
+          ./target/release/tane frame os/main.tane --seed 42 --type "run danmaku" --ticks 10 --json

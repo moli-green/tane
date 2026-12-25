@@ -1,0 +1,31 @@
+; Tane Standard Library: ASCII & Byte-Buffer String Helpers
+; Import with: (import "../std/str.tane" as str)
+
+(fn to-upper ((ch i64)) i64
+  (if (and (>= ch 97) (<= ch 122))
+    (- ch 32)
+    ch))
+
+(fn bytes-eq-str-ci ((buf bytes) (len i64) (target str)) bool
+  (let ((n (str-len target)))
+    (if (!= len n)
+      false
+      (do
+        (var i 0)
+        (var ok true)
+        (while (and (< i n) ok)
+          (if (!= (to-upper (bytes-get buf i))
+                  (to-upper (str-byte target i)))
+            (set! ok false)
+            ())
+          (set! i (+ i 1)))
+        ok))))
+
+(fn copy-str-into ((dst bytes) (offset i64) (max-len i64) (src str)) i64
+  (let ((n (str-len src))
+        (limit (if (< n max-len) n max-len)))
+    (var i 0)
+    (while (< i limit)
+      (bytes-set! dst (+ offset i) (str-byte src i))
+      (set! i (+ i 1)))
+    limit))

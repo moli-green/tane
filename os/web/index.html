@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>TaneOS v0.4 — Deterministic Framebuffer OS</title>
+  <style>
+    body {
+      margin: 0;
+      background: #050811;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      gap: 24px;
+      padding: 16px;
+      box-sizing: border-box;
+    }
+    .monitor {
+      background: #0f172a;
+      border: 2px solid #334155;
+      border-radius: 14px;
+      padding: 14px;
+      box-shadow: 0 0 48px rgba(139, 92, 246, 0.22);
+    }
+    canvas {
+      display: block;
+      width: 640px;
+      height: 400px;
+      image-rendering: pixelated;
+      border: 2px solid #8b5cf6;
+      border-radius: 6px;
+      background: #060a16;
+    }
+    .panel {
+      width: 270px;
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 16px;
+    }
+    h1 { font-size: 18px; margin: 0 0 6px; color: #c4b5fd; }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #3b0764;
+      color: #e9d5ff;
+      margin-bottom: 12px;
+    }
+    .stat { display: flex; justify-content: space-between; margin: 5px 0; font-size: 13px; }
+    .val { color: #fbbf24; font-weight: 700; }
+    .section { font-size: 11px; color: #94a3b8; margin: 12px 0 6px; text-transform: uppercase; letter-spacing: .06em; }
+    .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    button {
+      padding: 7px 8px;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      background: #1e293b;
+      color: #e2e8f0;
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover { background: #334155; border-color: #8b5cf6; }
+    button.primary { background: #8b5cf6; color: #0f172a; border-color: #8b5cf6; font-weight: 700; }
+    button.green { background: #10b981; color: #022c22; border-color: #10b981; font-weight: 700; }
+    button.amber { background: #f59e0b; color: #451a03; border-color: #f59e0b; font-weight: 700; }
+    button.cyan { background: #06b6d4; color: #083344; border-color: #06b6d4; font-weight: 700; }
+    .seed-row { display: flex; gap: 6px; margin-top: 6px; }
+    input {
+      width: 100%;
+      background: #020617;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-family: inherit;
+      font-size: 12px;
+    }
+    .help { font-size: 11px; color: #94a3b8; line-height: 1.6; margin-top: 10px; }
+    code { color: #7dd3fc; }
+  </style>
+</head>
+<body>
+  <div class="monitor">
+    <canvas id="fb" width="320" height="200"></canvas>
+  </div>
+
+  <div class="panel">
+    <h1>TaneOS v0.4</h1>
+    <div class="badge">Pure WASI Wasm + WebAudio SFX</div>
+
+    <div class="stat"><span>TASK</span><span id="task" class="val">SHELL</span></div>
+    <div class="stat"><span>AUDIO</span><span id="aud" class="val">ON</span></div>
+    <div class="stat"><span>FPS</span><span id="fps" class="val">60</span></div>
+
+    <div class="section">Quick Launch</div>
+    <div class="btns">
+      <button class="primary" onclick="sendCmd('run shooter')">run shooter</button>
+      <button class="green" onclick="sendCmd('run mesh')">run mesh</button>
+      <button class="amber" onclick="sendCmd('run rogue')">run rogue</button>
+      <button class="cyan" onclick="sendCmd('run eco')">run eco</button>
+      <button onclick="sendEsc()">ESC (Shell)</button>
+      <button id="muteBtn" onclick="toggleMute()">Mute Audio</button>
+    </div>
+
+    <div class="section">Deterministic Seed</div>
+    <div class="seed-row">
+      <input id="seed" type="number" value="42">
+      <button class="primary" onclick="reboot()">Reboot</button>
+    </div>
+
+    <div class="help">
+      <b>Eco:</b> <code>Space</code> Pause, <code>&larr;</code> +25 Rabbits, <code>&rarr;</code> +10 Wolves, <code>R</code> Reseed<br>
+      <b>Rogue:</b> <code>&larr;&rarr;&uarr;&darr;</code> / <code>WASD</code> Move, <code>R</code> Reset<br>
+      <b>Shooter:</b> <code>&larr;/&rarr;</code> Move, <code>Space</code> Fire<br>
+      <b>Mesh:</b> <code>Space</code> TX, <code>&larr;/&rarr;</code> Loss %
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('fb');
+    const ctx = canvas.getContext('2d');
+    const keys = {};
+    let api = null;
+    let wasmMemory = null;
+
+    // Web Audio API retro chiptune synthesizer driven by TaneOS `os-pop-sfx()`
+    let audioCtx = null;
+    let muted = false;
+    function unlockAudio() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    }
+    window.toggleMute = () => {
+      muted = !muted;
+      document.getElementById('aud').textContent = muted ? 'MUTED' : 'ON';
+      document.getElementById('muteBtn').textContent = muted ? 'Unmute Audio' : 'Mute Audio';
+    };
+    const WAVE_MAP = { 1: 'square', 2: 'sawtooth', 3: 'triangle', 4: 'sine' };
+    function playSfx(packed) {
+      if (muted || !audioCtx || packed === 0) return;
+      const waveId = Math.floor(packed / 100000000);
+      const freq = Math.floor(packed / 1000) % 100000;
+      const ms = packed % 1000;
+      if (freq < 40 || ms <= 0) return;
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = WAVE_MAP[waveId] || 'square';
+      osc.frequency.setValueAtTime(freq, now);
+      if (waveId === 2) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq * 0.45), now + ms / 1000);
+      }
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + ms / 1000);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + ms / 1000 + 0.01);
+    }
+
+    // SplitMix64 matching Tane's Rust deterministic WASI host
+    const MASK64 = (1n << 64n) - 1n;
+    let prng = 0n;
+    function resetPrng(seed) {
+      prng = (BigInt(seed) + 0x9E3779B97F4A7C15n) & MASK64;
+    }
+    function nextU64() {
+      prng = (prng + 0x9E3779B97F4A7C15n) & MASK64;
+      let z = prng;
+      z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & MASK64;
+      z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & MASK64;
+      return (z ^ (z >> 31n)) & MASK64;
+    }
+
+    const wasiImports = {
+      wasi_snapshot_preview1: {
+        fd_write(fd, iovs, iovsLen, nwrittenPtr) {
+          const dv = new DataView(wasmMemory.buffer);
+          let total = 0;
+          const dec = new TextDecoder();
+          for (let i = 0; i < iovsLen; i++) {
+            const ptr = dv.getUint32(iovs + i * 8, true);
+            const len = dv.getUint32(iovs + i * 8 + 4, true);
+            console.log('[taneos]', dec.decode(new Uint8Array(wasmMemory.buffer, ptr, len)).trimEnd());
+            total += len;
+          }
+          dv.setUint32(nwrittenPtr, total, true);
+          return 0;
+        },
+        clock_time_get(id, precision, timePtr) {
+          const dv = new DataView(wasmMemory.buffer);
+          dv.setBigUint64(timePtr, BigInt(Math.floor(performance.now() * 1e6)), true);
+          return 0;
+        },
+        random_get(bufPtr, bufLen) {
+          const out = new Uint8Array(wasmMemory.buffer, bufPtr, bufLen);
+          let i = 0;
+          while (i < bufLen) {
+            const word = nextU64();
+            for (let b = 0; b < 8 && i < bufLen; b++, i++) {
+              out[i] = Number((word >> BigInt(b * 8)) & 0xffn);
+            }
+          }
+          return 0;
+        }
+      }
+    };
+
+    window.sendCmd = (cmd) => {
+      unlockAudio();
+      if (!api) return;
+      if (Number(api['os-task']()) !== 0) api['os-key-char'](27n);
+      for (const ch of cmd) api['os-key-char'](BigInt(ch.charCodeAt(0)));
+      api['os-key-char'](13n);
+    };
+
+    window.sendEsc = () => {
+      unlockAudio();
+      if (!api) return;
+      api['os-key-char'](27n);
+    };
+
+    window.reboot = () => {
+      unlockAudio();
+      if (!api) return;
+      const s = Number(document.getElementById('seed').value || 42);
+      resetPrng(s);
+      api['os-init']();
+    };
+
+    addEventListener('keydown', e => {
+      unlockAudio();
+      if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+      keys[e.code] = true;
+      if (!api) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        api['os-key-char'](27n);
+        return;
+      }
+
+      const task = Number(api['os-task']());
+      if (task === 0) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          api['os-key-char'](13n);
+        } else if (e.key === 'Backspace') {
+          e.preventDefault();
+          api['os-key-char'](8n);
+        } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) {
+          e.preventDefault();
+          api['os-key-char'](BigInt(e.key.charCodeAt(0)));
+        }
+      } else {
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+      }
+    });
+
+    addEventListener('keyup', e => { keys[e.code] = false; });
+
+    const TASK_NAMES = { 0: 'SHELL', 1: 'SHOOTER.APP', 2: 'MESH.APP', 3: 'ROGUE.APP', 4: 'ECO.APP', 5: 'PLAT.APP', 6: 'DANMAKU.APP' };
+
+    let mouseBtns = 0;
+    function sendMouse(e) {
+      if (!api || !api['os-mouse']) return;
+      const rect = canvas.getBoundingClientRect();
+      const mx = Math.max(0, Math.min(319, Math.floor((e.clientX - rect.left) * 320 / rect.width)));
+      const my = Math.max(0, Math.min(199, Math.floor((e.clientY - rect.top) * 200 / rect.height)));
+      api['os-mouse'](BigInt(mx), BigInt(my), BigInt(mouseBtns));
+    }
+    canvas.addEventListener('mousemove', sendMouse);
+    canvas.addEventListener('mousedown', e => {
+      if (e.button === 0) mouseBtns |= 1;
+      if (e.button === 2) mouseBtns |= 2;
+      sendMouse(e);
+    });
+    addEventListener('mouseup', e => {
+      if (e.button === 0) mouseBtns &= ~1;
+      if (e.button === 2) mouseBtns &= ~2;
+      sendMouse(e);
+    });
+    canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+    async function boot() {
+      const resp = await fetch('taneos.wasm', { cache: 'no-store' });
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, wasiImports);
+      wasmMemory = instance.exports.memory;
+      api = instance.exports;
+
+      reboot();
+
+      let fpsFrames = 0;
+      let fpsTimer = performance.now();
+
+      function frame(now) {
+        fpsFrames++;
+        if (now - fpsTimer >= 500) {
+          document.getElementById('fps').textContent = Math.round(fpsFrames * 1000 / (now - fpsTimer));
+          fpsFrames = 0;
+          fpsTimer = now;
+        }
+
+        let mask = 0n;
+        if (keys.ArrowLeft || keys.KeyA) mask |= 1n;
+        if (keys.ArrowRight || keys.KeyD) mask |= 2n;
+        if (keys.Space || keys.KeyZ) mask |= 4n;
+        if (keys.KeyR) { mask |= 8n; keys.KeyR = false; }
+        if (keys.ArrowUp || keys.KeyW) mask |= 16n;
+        if (keys.ArrowDown || keys.KeyS) mask |= 32n;
+        if (keys.KeyX) mask |= 64n;
+        if (keys.ShiftLeft || keys.ShiftRight) mask |= 128n;
+
+        api['os-tick'](mask);
+
+        // Drain deterministic SFX queue into Web Audio API
+        for (let i = 0; i < 8; i++) {
+          const sfx = Number(api['os-pop-sfx']());
+          if (sfx === 0) break;
+          playSfx(sfx);
+        }
+
+        const fbPtr = Number(api['os-fb-ptr']());
+        const fbView = new Uint8ClampedArray(wasmMemory.buffer, fbPtr, 320 * 200 * 4);
+        ctx.putImageData(new ImageData(fbView, 320, 200), 0, 0);
+
+        document.getElementById('task').textContent = TASK_NAMES[Number(api['os-task']())] || 'UNKNOWN';
+        requestAnimationFrame(frame);
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    boot().catch(err => {
+      console.error(err);
+      alert('TaneOS boot failed: ' + err);
+    });
+  </script>
+</body>
+</html>

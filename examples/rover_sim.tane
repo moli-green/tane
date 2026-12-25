@@ -1,0 +1,55 @@
+; Mars Rover deterministic simulation in Tane (v0.1)
+; Demonstrates records, enums (ADTs), exhaustive match, WASI random & clock.
+
+(record Rover
+  (x i64)
+  (y i64)
+  (battery i64))
+
+(enum Event
+  (Move i64 i64)
+  (SolarCharge i64)
+  (DustStorm i64))
+
+(fn next-event () Event
+  (let ((r (% (rand-u64) 10)))
+    (if (< r 5)
+      (Move (- (% (rand-u64) 5) 2) (- (% (rand-u64) 5) 2))
+      (if (< r 8)
+        (SolarCharge (+ 5 (% (rand-u64) 10)))
+        (DustStorm (+ 8 (% (rand-u64) 12)))))))
+
+(fn clamp-battery ((b i64)) i64
+  (if (< b 0) 0 (if (> b 150) 150 b)))
+
+(fn apply-event ((rover Rover) (ev Event)) Rover
+  (match ev
+    ((Move dx dy)
+      (Rover (+ (.x rover) dx) (+ (.y rover) dy) (clamp-battery (- (.battery rover) 3))))
+    ((SolarCharge gain)
+      (Rover (.x rover) (.y rover) (clamp-battery (+ (.battery rover) gain))))
+    ((DustStorm drain)
+      (Rover (.x rover) (.y rover) (clamp-battery (- (.battery rover) drain))))))
+
+(fn main () i64
+  (var rover (Rover 0 0 100))
+  (var step 1)
+  (println "=== Tane Rover Simulation ===")
+  (while (and (<= step 8) (> (.battery rover) 0))
+    (let ((ev (next-event))
+          (t (now-ms)))
+      (set! rover (apply-event rover ev))
+      (assert (and (>= (.battery rover) 0) (<= (.battery rover) 150))
+              "battery must stay in [0, 150]")
+      (print "t=")
+      (print-i64 t)
+      (print " step=")
+      (print-i64 step)
+      (print " pos=(")
+      (print-i64 (.x rover))
+      (print ",")
+      (print-i64 (.y rover))
+      (print ") battery=")
+      (println-i64 (.battery rover)))
+    (set! step (+ step 1)))
+  0)

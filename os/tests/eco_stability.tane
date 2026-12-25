@@ -1,0 +1,16 @@
+; 200-tick Ecosystem Coexistence Stability Test
+(import "../kernel.tane")
+(import "../apps/eco.tane")
+
+(fn main () i64
+  (kernel-init)
+  (eco-init)
+  (var t 0)
+  (while (< t 200)
+    (eco-sim-tick)
+    (set! t (+ t 1)))
+  (print "rab=")
+  (print-i64 eco-rabbits)
+  (print " wlf=")
+  (println-i64 eco-wolves)
+  0)

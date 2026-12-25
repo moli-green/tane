@@ -1,0 +1,9 @@
+[package]
+name = "tane"
+version = "0.1.0"
+edition = "2024"
+description = "Tane: An AI-friendly statically-typed S-expression language compiling to deterministic WASI WebAssembly"
+
+[dependencies]
+wasm-encoder = "0.225"
+wasmi = "0.40"

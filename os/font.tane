@@ -1,0 +1,71 @@
+; TaneOS 5x7 Bitmap Font (clean flat `cond` + `std/str`!)
+(import "../std/str.tane" as str)
+
+(fn pack-glyph ((r0 i64) (r1 i64) (r2 i64) (r3 i64) (r4 i64) (r5 i64) (r6 i64)) i64
+  (+ r0
+    (+ (* r1 32)
+      (+ (* r2 1024)
+        (+ (* r3 32768)
+          (+ (* r4 1048576)
+            (+ (* r5 33554432)
+               (* r6 1073741824))))))))
+
+(fn font-glyph ((ch i64)) i64
+  (let ((c (str/to-upper ch)))
+    (cond
+      ; Digits 0-9
+      ((= c 48) (pack-glyph 14 17 19 21 25 17 14)) ; 0
+      ((= c 49) (pack-glyph 4 12 4 4 4 4 14))      ; 1
+      ((= c 50) (pack-glyph 14 17 1 2 4 8 31))     ; 2
+      ((= c 51) (pack-glyph 30 1 1 14 1 1 30))     ; 3
+      ((= c 52) (pack-glyph 2 6 10 18 31 2 2))     ; 4
+      ((= c 53) (pack-glyph 31 16 30 1 1 17 14))   ; 5
+      ((= c 54) (pack-glyph 14 16 30 17 17 17 14)) ; 6
+      ((= c 55) (pack-glyph 31 1 2 4 8 8 8))       ; 7
+      ((= c 56) (pack-glyph 14 17 17 14 17 17 14)) ; 8
+      ((= c 57) (pack-glyph 14 17 17 15 1 2 12))   ; 9
+      ; Letters A-Z
+      ((= c 65) (pack-glyph 14 17 17 31 17 17 17)) ; A
+      ((= c 66) (pack-glyph 30 17 17 30 17 17 30)) ; B
+      ((= c 67) (pack-glyph 14 17 16 16 16 17 14)) ; C
+      ((= c 68) (pack-glyph 28 18 17 17 17 18 28)) ; D
+      ((= c 69) (pack-glyph 31 16 16 30 16 16 31)) ; E
+      ((= c 70) (pack-glyph 31 16 16 30 16 16 16)) ; F
+      ((= c 71) (pack-glyph 14 17 16 23 17 17 14)) ; G
+      ((= c 72) (pack-glyph 17 17 17 31 17 17 17)) ; H
+      ((= c 73) (pack-glyph 14 4 4 4 4 4 14))      ; I
+      ((= c 74) (pack-glyph 7 2 2 2 2 18 12))      ; J
+      ((= c 75) (pack-glyph 17 18 20 24 20 18 17)) ; K
+      ((= c 76) (pack-glyph 16 16 16 16 16 16 31)) ; L
+      ((= c 77) (pack-glyph 17 27 21 21 17 17 17)) ; M
+      ((= c 78) (pack-glyph 17 25 21 19 17 17 17)) ; N
+      ((= c 79) (pack-glyph 14 17 17 17 17 17 14)) ; O
+      ((= c 80) (pack-glyph 30 17 17 30 16 16 16)) ; P
+      ((= c 81) (pack-glyph 14 17 17 17 21 18 13)) ; Q
+      ((= c 82) (pack-glyph 30 17 17 30 20 18 17)) ; R
+      ((= c 83) (pack-glyph 15 16 16 14 1 1 30))   ; S
+      ((= c 84) (pack-glyph 31 4 4 4 4 4 4))       ; T
+      ((= c 85) (pack-glyph 17 17 17 17 17 17 14)) ; U
+      ((= c 86) (pack-glyph 17 17 17 17 17 10 4))  ; V
+      ((= c 87) (pack-glyph 17 17 17 21 21 27 17)) ; W
+      ((= c 88) (pack-glyph 17 17 10 4 10 17 17))  ; X
+      ((= c 89) (pack-glyph 17 17 10 4 4 4 4))     ; Y
+      ((= c 90) (pack-glyph 31 1 2 4 8 16 31))     ; Z
+      ; Symbols
+      ((= c 32) 0)                                 ; space
+      ((= c 46) (pack-glyph 0 0 0 0 0 12 12))      ; .
+      ((= c 44) (pack-glyph 0 0 0 0 0 4 8))        ; ,
+      ((= c 58) (pack-glyph 0 4 4 0 4 4 0))        ; :
+      ((= c 45) (pack-glyph 0 0 0 31 0 0 0))       ; -
+      ((= c 95) (pack-glyph 0 0 0 0 0 0 31))       ; _
+      ((= c 47) (pack-glyph 1 2 2 4 8 8 16))       ; /
+      ((= c 62) (pack-glyph 16 8 4 2 4 8 16))      ; >
+      ((= c 33) (pack-glyph 4 4 4 4 4 0 4))        ; !
+      ((= c 63) (pack-glyph 14 17 2 4 4 0 4))      ; ?
+      ((= c 40) (pack-glyph 2 4 8 8 8 4 2))        ; (
+      ((= c 41) (pack-glyph 8 4 2 2 2 4 8))        ; )
+      ((= c 43) (pack-glyph 0 4 4 31 4 4 0))       ; +
+      ((= c 61) (pack-glyph 0 0 31 0 31 0 0))      ; =
+      ((= c 124) (pack-glyph 4 4 4 4 4 4 4))       ; |
+      ((= c 42) (pack-glyph 0 21 14 31 14 21 0))   ; *
+      (else (pack-glyph 31 17 17 17 17 17 31)))))

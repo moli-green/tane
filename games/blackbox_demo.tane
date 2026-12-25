@@ -1,0 +1,10 @@
+; Demo probe for BLACKBOX (Level 1, seed 777)
+(import "blackbox.tane")
+
+(fn main () i64
+  (bb-init 1)
+  (bb-query 0 0)
+  (bb-query 1 0)
+  (bb-query 0 1)
+  (bb-query 10 10)
+  0)

@@ -1,0 +1,263 @@
+; TaneOS App: Meshtastic-Style LoRa Mesh Network Simulator
+; Demonstrates hop-limited flooding, deduplication, and packet-loss resilience!
+(import "../kernel.tane")
+
+; 16 wireless nodes
+(global mesh-nx array 0)
+(global mesh-ny array 0)
+(global mesh-seen array 0)
+(global mesh-flash array 0)
+
+; 24 in-flight packet slots (active = 1 if in flight)
+(global mesh-p-act array 0)
+(global mesh-p-src array 0)
+(global mesh-p-dst array 0)
+(global mesh-p-prog array 0)
+(global mesh-p-msg array 0)
+(global mesh-p-ttl array 0)
+
+(global mesh-msg-id i64 0)
+(global mesh-src-node i64 0)
+(global mesh-reached i64 0)
+(global mesh-dropped i64 0)
+(global mesh-loss-pct i64 15)
+(global mesh-tick i64 0)
+(global mesh-cd i64 0)
+(global mesh-key-cd i64 0)
+
+(fn mesh-in-range ((a i64) (b i64)) bool
+  (if (= a b)
+    false
+    (let ((dx (- (array-get mesh-nx a) (array-get mesh-nx b)))
+          (dy (- (array-get mesh-ny a) (array-get mesh-ny b))))
+      (<= (+ (* dx dx) (* dy dy)) 8464)))) ; range = 92px
+
+(fn mesh-clear-packets () unit
+  (var i 0)
+  (while (< i 24)
+    (array-set! mesh-p-act i 0)
+    (set! i (+ i 1))))
+
+(fn mesh-spawn-pkt ((src i64) (dst i64) (msg i64) (ttl i64)) unit
+  (assert (and (>= src 0) (< src 16)) "mesh src node out of range")
+  (assert (and (>= dst 0) (< dst 16)) "mesh dst node out of range")
+  (assert (>= ttl 1) "mesh packet ttl must be >= 1")
+  ; Simulate radio packet loss
+  (if (< (% (rand-u64) 100) mesh-loss-pct)
+    (set! mesh-dropped (+ mesh-dropped 1))
+    (do
+      (var i 0)
+      (var placed false)
+      (while (and (< i 24) (not placed))
+        (if (= (array-get mesh-p-act i) 0)
+          (do
+            (array-set! mesh-p-act i 1)
+            (array-set! mesh-p-src i src)
+            (array-set! mesh-p-dst i dst)
+            (array-set! mesh-p-prog i 0)
+            (array-set! mesh-p-msg i msg)
+            (array-set! mesh-p-ttl i ttl)
+            (set! placed true))
+          ())
+        (set! i (+ i 1))))))
+
+(fn mesh-flood-from ((node i64) (msg i64) (ttl i64)) unit
+  (if (<= ttl 0)
+    ()
+    (do
+      (var nb 0)
+      (while (< nb 16)
+        (if (mesh-in-range node nb)
+          (mesh-spawn-pkt node nb msg ttl)
+          ())
+        (set! nb (+ nb 1))))))
+
+(fn mesh-broadcast () unit
+  (set! mesh-msg-id (+ mesh-msg-id 1))
+  (let ((src (% (rand-u64) 16)))
+    (set! mesh-src-node src)
+    (set! mesh-reached 1)
+    (set! mesh-dropped 0)
+    (array-set! mesh-seen src mesh-msg-id)
+    (array-set! mesh-flash src 18)
+    (sfx-play 4 523 55)
+    (mesh-flood-from src mesh-msg-id 4)))
+
+(fn mesh-init () unit
+  (set! mesh-nx (array-new 16 0))
+  (set! mesh-ny (array-new 16 0))
+  (set! mesh-seen (array-new 16 0))
+  (set! mesh-flash (array-new 16 0))
+  (set! mesh-p-act (array-new 24 0))
+  (set! mesh-p-src (array-new 24 0))
+  (set! mesh-p-dst (array-new 24 0))
+  (set! mesh-p-prog (array-new 24 0))
+  (set! mesh-p-msg (array-new 24 0))
+  (set! mesh-p-ttl (array-new 24 0))
+  (set! mesh-msg-id 0)
+  (set! mesh-reached 0)
+  (set! mesh-dropped 0)
+  (set! mesh-tick 0)
+  (set! mesh-cd 0)
+  (set! mesh-key-cd 0)
+  ; Jittered 4x4 layout across 320x200 so mesh is organic & connected
+  (var r 0)
+  (while (< r 4)
+    (var c 0)
+    (while (< c 4)
+      (let ((idx (+ (* r 4) c))
+            (jx (- (% (rand-u64) 26) 13))
+            (jy (- (% (rand-u64) 18) 9))
+            (x (+ 44 (+ (* c 76) jx)))
+            (y (+ 34 (+ (* r 44) jy))))
+        (array-set! mesh-nx idx x)
+        (array-set! mesh-ny idx y))
+      (set! c (+ c 1)))
+    (set! r (+ r 1)))
+  (mesh-broadcast))
+
+(fn mesh-cycle-loss ((delta i64)) unit
+  (cond
+    ((> delta 0)
+      (set! mesh-loss-pct
+        (cond
+          ((= mesh-loss-pct 0) 15)
+          ((= mesh-loss-pct 15) 30)
+          ((= mesh-loss-pct 30) 50)
+          (else 0))))
+    (else
+      (set! mesh-loss-pct
+        (cond
+          ((= mesh-loss-pct 0) 50)
+          ((= mesh-loss-pct 15) 0)
+          ((= mesh-loss-pct 30) 15)
+          (else 30)))))
+  (sfx-play 3 440 25))
+
+(fn mesh-step ((keys i64)) unit
+  (set! mesh-tick (+ mesh-tick 1))
+  (if (> mesh-cd 0) (set! mesh-cd (- mesh-cd 1)) ())
+  (if (> mesh-key-cd 0) (set! mesh-key-cd (- mesh-key-cd 1)) ())
+
+  ; R (bit 3) regenerates topology
+  (if (= (% (/ keys 8) 2) 1)
+    (do (mesh-init) (sfx-play 3 660 50))
+    (do
+      ; Left/Right adjust packet loss rate
+      (if (= mesh-key-cd 0)
+        (cond
+          ((= (% keys 2) 1)
+            (mesh-cycle-loss -1)
+            (set! mesh-key-cd 12))
+          ((= (% (/ keys 2) 2) 1)
+            (mesh-cycle-loss 1)
+            (set! mesh-key-cd 12))
+          (else ()))
+        ())
+      ; Space (bit 2) triggers new broadcast
+      (if (and (= (% (/ keys 4) 2) 1) (= mesh-cd 0))
+        (do (mesh-broadcast) (set! mesh-cd 20))
+        ())
+      ; Auto-broadcast every 120 frames so the simulation stays lively
+      (if (and (> mesh-tick 0) (= (% mesh-tick 120) 0))
+        (mesh-broadcast)
+        ())
+
+      ; Decay node flashes
+      (var n 0)
+      (while (< n 16)
+        (let ((fl (array-get mesh-flash n)))
+          (if (> fl 0) (array-set! mesh-flash n (- fl 1)) ()))
+        (set! n (+ n 1)))
+
+      ; Advance in-flight packets
+      (var i 0)
+      (while (< i 24)
+        (if (= (array-get mesh-p-act i) 1)
+          (let ((prog (+ (array-get mesh-p-prog i) 1)))
+            (if (< prog 14)
+              (array-set! mesh-p-prog i prog)
+              (let ((dst (array-get mesh-p-dst i))
+                    (msg (array-get mesh-p-msg i))
+                    (ttl (array-get mesh-p-ttl i)))
+                (array-set! mesh-p-act i 0)
+                ; Deliver only if not seen yet (deduplication!)
+                (if (and (= msg mesh-msg-id) (!= (array-get mesh-seen dst) msg))
+                  (do
+                    (array-set! mesh-seen dst msg)
+                    (array-set! mesh-flash dst 16)
+                    (set! mesh-reached (+ mesh-reached 1))
+                    (assert (<= mesh-reached 16) "mesh reached count cannot exceed 16 nodes")
+                    (sfx-play 3 (+ 460 (* dst 28)) 30)
+                    (if (> ttl 1)
+                      (mesh-flood-from dst msg (- ttl 1))
+                      ()))
+                  ()))))
+          ())
+        (set! i (+ i 1))))))
+
+(fn mesh-render () unit
+  (fb-clear 7 12 24)
+  ; Top HUD bar
+  (fb-rect 0 0 320 14 15 23 42)
+  (fb-text 6 3 "MESH#" 148 163 184)
+  (fb-number 38 3 mesh-msg-id 56 189 248)
+  (fb-text 70 3 "REACH:" 148 163 184)
+  (fb-number 108 3 mesh-reached 74 222 128)
+  (fb-text 124 3 "/16" 148 163 184)
+  (fb-text 152 3 "LOSS:" 148 163 184)
+  (fb-number 184 3 mesh-loss-pct 251 191 36)
+  (fb-text 214 3 "SPACE:TX ESC:SH" 167 139 250)
+
+  ; Draw radio links between in-range nodes
+  (var a 0)
+  (while (< a 16)
+    (var b (+ a 1))
+    (while (< b 16)
+      (if (mesh-in-range a b)
+        (fb-line (array-get mesh-nx a) (array-get mesh-ny a)
+                 (array-get mesh-nx b) (array-get mesh-ny b)
+                 26 42 74)
+        ())
+      (set! b (+ b 1)))
+    (set! a (+ a 1)))
+
+  ; Draw in-flight packets as glowing yellow squares
+  (var p 0)
+  (while (< p 24)
+    (if (= (array-get mesh-p-act p) 1)
+      (let ((s (array-get mesh-p-src p))
+            (d (array-get mesh-p-dst p))
+            (pr (array-get mesh-p-prog p))
+            (x0 (array-get mesh-nx s))
+            (y0 (array-get mesh-ny s))
+            (x1 (array-get mesh-nx d))
+            (y1 (array-get mesh-ny d))
+            (px (+ x0 (/ (* (- x1 x0) pr) 14)))
+            (py (+ y0 (/ (* (- y1 y0) pr) 14))))
+        (fb-rect (- px 2) (- py 2) 4 4 251 191 36))
+      ())
+    (set! p (+ p 1)))
+
+  ; Draw 16 nodes
+  (var n 0)
+  (while (< n 16)
+    (let ((nx (array-get mesh-nx n))
+          (ny (array-get mesh-ny n))
+          (fl (array-get mesh-flash n))
+          (seen (= (array-get mesh-seen n) mesh-msg-id)))
+      ; Outer ring when flashing
+      (if (> fl 0)
+        (fb-rect (- nx 6) (- ny 6) 12 12 56 189 248)
+        ())
+      ; Node core color: cyan=source, green=reached, slate=unreached
+      (cond
+        ((= n mesh-src-node) (fb-rect (- nx 4) (- ny 4) 8 8 34 211 238))
+        (seen (fb-rect (- nx 4) (- ny 4) 8 8 74 222 128))
+        (else (fb-rect (- nx 4) (- ny 4) 8 8 100 116 139))))
+    (set! n (+ n 1)))
+
+  ; Bottom legend
+  (fb-rect 0 186 320 14 15 23 42)
+  (fb-text 6 189 "LEFT/RIGHT:LOSS  R:NEW MAP  DROP:" 148 163 184)
+  (fb-number 208 189 mesh-dropped 244 63 94))

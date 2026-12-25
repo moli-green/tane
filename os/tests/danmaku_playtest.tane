@@ -1,0 +1,117 @@
+; Headless AI playtester for run danmaku:
+; Dodges nearby enemy bullets using a local danger field, tracks boss/enemies to fire,
+; and triggers emergency bomb if cornered!
+(import "../apps/danmaku.tane")
+
+(fn danger-at ((cx i64) (cy i64)) i64
+  (var d 0)
+  ; Slight penalty for hugging screen edges (prevents getting cornered)
+  (if (< cx (* 24 16))  (set! d (+ d 400)) ())
+  (if (> cx (* 200 16)) (set! d (+ d 800)) ())
+  (if (< cy (* 36 16))  (set! d (+ d 400)) ())
+  (if (> cy (* 180 16)) (set! d (+ d 400)) ())
+  (var j 0)
+  (while (< j 256)
+    (if (= (array-get dm-ebact j) 1)
+      (let ((bx (array-get dm-ebx j))
+            (by (array-get dm-eby j))
+            (bvx (array-get dm-ebvx j))
+            (bvy (array-get dm-ebvy j)))
+        ; Check both current position and 3 frames ahead
+        (let ((d0 (+ (dm-abs (- bx cx)) (dm-abs (- by cy))))
+              (d1 (+ (dm-abs (- (+ bx (* bvx 3)) cx)) (dm-abs (- (+ by (* bvy 3)) cy)))))
+          (let ((md (if (< d0 d1) d0 d1)))
+            (if (< md (* 26 16))
+              (set! d (+ d (/ 120000 (+ md 16))))
+              ()))))
+      ())
+    (set! j (+ j 1)))
+  d)
+
+(fn choose-action () i64
+  ; Evaluate 9 keyboard movement directions (idle + 8 dirs)
+  (let ((spd 44))
+    (var best-k 0)
+    (var best-cost 999999999)
+    (var dir 0)
+    (while (< dir 9)
+      (let ((km (cond
+                  ((= dir 1) 1)       ; left
+                  ((= dir 2) 2)       ; right
+                  ((= dir 3) 16)      ; up
+                  ((= dir 4) 32)      ; down
+                  ((= dir 5) 17)      ; up+left
+                  ((= dir 6) 18)      ; up+right
+                  ((= dir 7) 33)      ; down+left
+                  ((= dir 8) 34)      ; down+right
+                  (else 0)))
+            (dx (cond
+                  ((or (= dir 1) (or (= dir 5) (= dir 7))) (- 0 spd))
+                  ((or (= dir 2) (or (= dir 6) (= dir 8))) spd)
+                  (else 0)))
+            (dy (cond
+                  ((or (= dir 3) (or (= dir 5) (= dir 6))) (- 0 spd))
+                  ((or (= dir 4) (or (= dir 7) (= dir 8))) spd)
+                  (else 0))))
+        (let ((nx (+ dm-px dx))
+              (ny (+ dm-py dy)))
+          (let ((cx (if (< nx (* 10 16)) (* 10 16) (if (> nx (* 308 16)) (* 308 16) nx)))
+                (cy (if (< ny (* 24 16)) (* 24 16) (if (> ny (* 192 16)) (* 192 16) ny))))
+            (var cost (danger-at cx cy))
+            ; Prefer aligning Y with boss (or center y=108) and staying around x=64
+            (let ((target-y (if (= dm-state 1) dm-boss-y (* 108 16)))
+                  (target-x (* 56 16)))
+              (set! cost (+ cost (/ (dm-abs (- cy target-y)) 6)))
+              (set! cost (+ cost (/ (dm-abs (- cx target-x)) 10))))
+            (if (< cost best-cost)
+              (do (set! best-cost cost) (set! best-k km))
+              ()))))
+      (set! dir (+ dir 1)))
+    ; Emergency bomb if even best move has extreme danger!
+    (if (and (> best-cost 2500) (> dm-bombs 0))
+      (+ best-k 64)
+      ; Focus laser when aligned with boss and safe
+      (if (and (= dm-state 1) (and (< (dm-abs (- dm-py dm-boss-y)) (* 18 16)) (< best-cost 400)))
+        (+ best-k 128)
+        best-k))))
+
+(fn main () i64
+  (kernel-init)
+  (danmaku-init)
+  (var f 0)
+  (var boss-kills 0)
+  (var prev-loop 1)
+  (while (and (< f 3600) (!= dm-state 3))
+    (let ((k (choose-action)))
+      (danmaku-step k))
+    (if (> dm-loop prev-loop)
+      (do
+        (set! boss-kills (+ boss-kills 1))
+        (set! prev-loop dm-loop)
+        (print "CLEARED LOOP ")
+        (print-i64 (- dm-loop 1))
+        (print " at frame=")
+        (print-i64 f)
+        (print " hp=")
+        (print-i64 dm-hp)
+        (print " bombs=")
+        (print-i64 dm-bombs)
+        (print " score=")
+        (println-i64 dm-score))
+      ())
+    (set! f (+ f 1)))
+  (print "FINAL: frames=")
+  (print-i64 f)
+  (print " loop=")
+  (print-i64 dm-loop)
+  (print " boss_kills=")
+  (print-i64 boss-kills)
+  (print " hp=")
+  (print-i64 dm-hp)
+  (print " bombs=")
+  (print-i64 dm-bombs)
+  (print " graze=")
+  (print-i64 dm-graze)
+  (print " score=")
+  (println-i64 dm-score)
+  0)

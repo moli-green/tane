@@ -1,0 +1,15 @@
+seed=42
+exit=0
+hash=5e1ce758f2d8731d
+rand_calls=22
+clock_calls=8
+---
+=== Tane Rover Simulation ===
+t=1000 step=1 pos=(1,2) battery=97
+t=1001 step=2 pos=(3,0) battery=94
+t=1002 step=3 pos=(1,-1) battery=91
+t=1003 step=4 pos=(1,-1) battery=102
+t=1004 step=5 pos=(1,0) battery=99
+t=1005 step=6 pos=(3,-1) battery=96
+t=1006 step=7 pos=(3,-1) battery=101
+t=1007 step=8 pos=(2,-1) battery=98

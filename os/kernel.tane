@@ -1,0 +1,155 @@
+; TaneOS Kernel: 320x200 RGBA Framebuffer & Drawing Primitives
+(import "font.tane")
+
+(enum OsTask
+  (TaskShell)
+  (TaskShooter)
+  (TaskMesh)
+  (TaskRogue)
+  (TaskEco)
+  (TaskPlat)
+  (TaskDanmaku))
+
+; 320 * 200 * 4 = 256000 bytes RGBA framebuffer
+(global os-fb bytes 0)
+(global os-task-id i64 0)
+(global os-frame i64 0)
+
+; Deterministic 8-slot SFX ring buffer: packed = wave * 100000000 + freq * 1000 + ms
+; wave: 1=square, 2=sawtooth, 3=triangle, 4=sine
+(global os-sfx array 0)
+(global os-sfx-head i64 0)
+(global os-sfx-tail i64 0)
+(global os-num-buf array 0)
+
+(fn kernel-init () unit
+  (set! os-fb (bytes-new 256000))
+  (set! os-task-id 0)
+  (set! os-frame 0)
+  (set! os-sfx (array-new 8 0))
+  (set! os-sfx-head 0)
+  (set! os-sfx-tail 0)
+  (set! os-num-buf (array-new 16 0)))
+
+(fn sfx-play ((wave i64) (freq i64) (ms i64)) unit
+  (let ((packed (+ (* wave 100000000) (+ (* freq 1000) ms))))
+    (array-set! os-sfx os-sfx-head packed)
+    (set! os-sfx-head (% (+ os-sfx-head 1) 8))))
+
+(fn sfx-pop () i64
+  (if (= os-sfx-tail os-sfx-head)
+    0
+    (let ((v (array-get os-sfx os-sfx-tail)))
+      (array-set! os-sfx os-sfx-tail 0)
+      (set! os-sfx-tail (% (+ os-sfx-tail 1) 8))
+      v)))
+
+(fn current-task () OsTask
+  (cond
+    ((= os-task-id 1) (TaskShooter))
+    ((= os-task-id 2) (TaskMesh))
+    ((= os-task-id 3) (TaskRogue))
+    ((= os-task-id 4) (TaskEco))
+    ((= os-task-id 5) (TaskPlat))
+    ((= os-task-id 6) (TaskDanmaku))
+    (else (TaskShell))))
+
+(fn switch-task ((t OsTask)) unit
+  (match t
+    ((TaskShell) (set! os-task-id 0))
+    ((TaskShooter) (set! os-task-id 1))
+    ((TaskMesh) (set! os-task-id 2))
+    ((TaskRogue) (set! os-task-id 3))
+    ((TaskEco) (set! os-task-id 4))
+    ((TaskPlat) (set! os-task-id 5))
+    ((TaskDanmaku) (set! os-task-id 6))))
+
+(fn fb-pixel ((x i64) (y i64) (r i64) (g i64) (b i64)) unit
+  (if (and (and (>= x 0) (< x 320))
+           (and (>= y 0) (< y 200)))
+    (let ((off (* (+ (* y 320) x) 4)))
+      (bytes-set! os-fb off r)
+      (bytes-set! os-fb (+ off 1) g)
+      (bytes-set! os-fb (+ off 2) b)
+      (bytes-set! os-fb (+ off 3) 255))
+    ()))
+
+(fn fb-rect ((x i64) (y i64) (w i64) (h i64) (r i64) (g i64) (b i64)) unit
+  (let ((x0 (if (< x 0) 0 x))
+        (y0 (if (< y 0) 0 y))
+        (x1 (if (> (+ x w) 320) 320 (+ x w)))
+        (y1 (if (> (+ y h) 200) 200 (+ y h))))
+    (var py y0)
+    (while (< py y1)
+      (var px x0)
+      (while (< px x1)
+        (let ((off (* (+ (* py 320) px) 4)))
+          (bytes-set! os-fb off r)
+          (bytes-set! os-fb (+ off 1) g)
+          (bytes-set! os-fb (+ off 2) b)
+          (bytes-set! os-fb (+ off 3) 255))
+        (set! px (+ px 1)))
+      (set! py (+ py 1)))))
+
+(fn fb-clear ((r i64) (g i64) (b i64)) unit
+  (fb-rect 0 0 320 200 r g b))
+
+(fn fb-line ((x0 i64) (y0 i64) (x1 i64) (y1 i64) (r i64) (g i64) (b i64)) unit
+  (let ((dx (if (>= x1 x0) (- x1 x0) (- x0 x1)))
+        (dy (if (>= y1 y0) (- y1 y0) (- y0 y1)))
+        (sx (if (< x0 x1) 1 -1))
+        (sy (if (< y0 y1) 1 -1)))
+    (var x x0)
+    (var y y0)
+    (var err (- dx dy))
+    (var steps 0)
+    (while (and (< steps 400) (or (!= x x1) (!= y y1)))
+      (fb-pixel x y r g b)
+      (let ((e2 (* 2 err)))
+        (if (> e2 (- 0 dy))
+          (do (set! err (- err dy)) (set! x (+ x sx)))
+          ())
+        (if (< e2 dx)
+          (do (set! err (+ err dx)) (set! y (+ y sy)))
+          ()))
+      (set! steps (+ steps 1)))
+    (fb-pixel x1 y1 r g b)))
+
+(fn fb-char ((x i64) (y i64) (ch i64) (r i64) (g i64) (b i64)) unit
+  (var bits (font-glyph ch))
+  (var row 0)
+  (while (< row 7)
+    (let ((rbits (% bits 32)))
+      (if (= (% (/ rbits 16) 2) 1) (fb-pixel x (+ y row) r g b) ())
+      (if (= (% (/ rbits 8) 2) 1) (fb-pixel (+ x 1) (+ y row) r g b) ())
+      (if (= (% (/ rbits 4) 2) 1) (fb-pixel (+ x 2) (+ y row) r g b) ())
+      (if (= (% (/ rbits 2) 2) 1) (fb-pixel (+ x 3) (+ y row) r g b) ())
+      (if (= (% rbits 2) 1) (fb-pixel (+ x 4) (+ y row) r g b) ()))
+    (set! bits (/ bits 32))
+    (set! row (+ row 1))))
+
+(fn fb-text ((x i64) (y i64) (s str) (r i64) (g i64) (b i64)) unit
+  (let ((n (str-len s)))
+    (var i 0)
+    (while (< i n)
+      (fb-char (+ x (* i 6)) y (str-byte s i) r g b)
+      (set! i (+ i 1)))))
+
+(fn fb-number ((x i64) (y i64) (val i64) (r i64) (g i64) (b i64)) unit
+  (if (= val 0)
+    (fb-char x y 48 r g b)
+    (do
+      (var count 0)
+      (var v (if (< val 0) (- 0 val) val))
+      (while (and (> v 0) (< count 16))
+        (array-set! os-num-buf count (+ 48 (% v 10)))
+        (set! v (/ v 10))
+        (set! count (+ count 1)))
+      (var cx x)
+      (if (< val 0)
+        (do (fb-char cx y 45 r g b) (set! cx (+ cx 6)))
+        ())
+      (while (> count 0)
+        (set! count (- count 1))
+        (fb-char cx y (array-get os-num-buf count) r g b)
+        (set! cx (+ cx 6))))))

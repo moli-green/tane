@@ -1,0 +1,433 @@
+; TaneOS App: Seeded Procedural Roguelike (38x20 tile grid on 320x200 FB)
+; Same seed -> 100% identical rooms, corridors, monsters, items, and combat!
+(import "../kernel.tane")
+
+; Map tiles (38 * 20 = 760):
+;   0 = wall, 1 = floor, 2 = stairs (>), 3 = potion (+), 4 = gold (*)
+(global rg-map bytes 0)
+(global rg-seen bytes 0)
+
+; Player state
+(global rg-px i64 0)
+(global rg-py i64 0)
+(global rg-hp i64 20)
+(global rg-max-hp i64 20)
+(global rg-atk i64 4)
+(global rg-gold i64 0)
+(global rg-floor i64 1)
+(global rg-turns i64 0)
+(global rg-steps i64 0)
+(global rg-over i64 0)
+(global rg-move-cd i64 0)
+(global rg-msg i64 0) ; 0=welcome, 1=hit, 2=kill, 3=hurt, 4=potion, 5=gold, 6=stairs, 7=dead
+
+; Up to 8 enemies per floor
+(global rg-ex array 0)
+(global rg-ey array 0)
+(global rg-ehp array 0)
+(global rg-ekind array 0) ; 0=dead, 1=slime, 2=goblin, 3=orc
+
+; Room centers for corridor carving (5 rooms)
+(global rg-rcx array 0)
+(global rg-rcy array 0)
+
+(fn rg-idx ((x i64) (y i64)) i64 (+ (* y 38) x))
+
+(fn rg-tile ((x i64) (y i64)) i64
+  (if (and (and (>= x 0) (< x 38)) (and (>= y 0) (< y 20)))
+    (bytes-get rg-map (rg-idx x y))
+    0))
+
+(fn rg-set-tile ((x i64) (y i64) (t i64)) unit
+  (if (and (and (>= x 1) (< x 37)) (and (>= y 1) (< y 19)))
+    (bytes-set! rg-map (rg-idx x y) t)
+    ()))
+
+(fn rg-carve-room ((x0 i64) (y0 i64) (w i64) (h i64)) unit
+  (var y y0)
+  (while (< y (+ y0 h))
+    (var x x0)
+    (while (< x (+ x0 w))
+      (rg-set-tile x y 1)
+      (set! x (+ x 1)))
+    (set! y (+ y 1))))
+
+(fn rg-carve-corridor ((x0 i64) (y0 i64) (x1 i64) (y1 i64)) unit
+  (var x x0)
+  (while (!= x x1)
+    (rg-set-tile x y0 1)
+    (set! x (+ x (if (< x x1) 1 -1))))
+  (rg-set-tile x1 y0 1)
+  (var y y0)
+  (while (!= y y1)
+    (rg-set-tile x1 y 1)
+    (set! y (+ y (if (< y y1) 1 -1))))
+  (rg-set-tile x1 y1 1))
+
+(fn rg-has-los ((x0 i64) (y0 i64) (x1 i64) (y1 i64)) bool
+  (let ((dx (if (>= x1 x0) (- x1 x0) (- x0 x1)))
+        (dy (if (>= y1 y0) (- y1 y0) (- y0 y1)))
+        (sx (if (< x0 x1) 1 -1))
+        (sy (if (< y0 y1) 1 -1)))
+    (var x x0)
+    (var y y0)
+    (var err (- dx dy))
+    (var ok true)
+    (var steps 0)
+    (while (and ok (and (< steps 32) (or (!= x x1) (!= y y1))))
+      ; Check intermediate tiles only (not start, not target wall itself)
+      (if (and (or (!= x x0) (!= y y0)) (= (rg-tile x y) 0))
+        (set! ok false)
+        ())
+      (let ((e2 (* 2 err)))
+        (if (> e2 (- 0 dy))
+          (do (set! err (- err dy)) (set! x (+ x sx)))
+          ())
+        (if (< e2 dx)
+          (do (set! err (+ err dx)) (set! y (+ y sy)))
+          ()))
+      (set! steps (+ steps 1)))
+    ok))
+
+(fn rg-visible ((x i64) (y i64)) bool
+  (let ((dx (- x rg-px))
+        (dy (- y rg-py)))
+    (and (<= (+ (* dx dx) (* dy dy)) 36)
+         (rg-has-los rg-px rg-py x y))))
+
+(fn rg-update-fov () unit
+  (var y 0)
+  (while (< y 20)
+    (var x 0)
+    (while (< x 38)
+      (if (rg-visible x y)
+        (bytes-set! rg-seen (rg-idx x y) 1)
+        ())
+      (set! x (+ x 1)))
+    (set! y (+ y 1))))
+
+(fn rg-enemy-at ((x i64) (y i64)) i64
+  (var i 0)
+  (var found -1)
+  (while (and (< i 8) (= found -1))
+    (if (and (> (array-get rg-ekind i) 0)
+             (and (= (array-get rg-ex i) x) (= (array-get rg-ey i) y)))
+      (set! found i)
+      ())
+    (set! i (+ i 1)))
+  found)
+
+(fn rg-gen-floor () unit
+  ; Reset map & fog of war
+  (var i 0)
+  (while (< i 760)
+    (bytes-set! rg-map i 0)
+    (bytes-set! rg-seen i 0)
+    (set! i (+ i 1)))
+  (var e 0)
+  (while (< e 8)
+    (array-set! rg-ekind e 0)
+    (set! e (+ e 1)))
+
+  ; Generate 5 rooms in distinct horizontal/vertical zones for guaranteed spread
+  (var r 0)
+  (while (< r 5)
+    (let ((w (+ 5 (% (rand-u64) 4)))
+          (h (+ 4 (% (rand-u64) 3)))
+          (zone-x (+ 2 (* (% r 3) 12)))
+          (zone-y (if (< r 3) 2 10))
+          (rx (+ zone-x (% (rand-u64) 3)))
+          (ry (+ zone-y (% (rand-u64) 3)))
+          (cx (+ rx (/ w 2)))
+          (cy (+ ry (/ h 2))))
+      (rg-carve-room rx ry w h)
+      (array-set! rg-rcx r cx)
+      (array-set! rg-rcy r cy)
+      (if (> r 0)
+        (rg-carve-corridor (array-get rg-rcx (- r 1)) (array-get rg-rcy (- r 1)) cx cy)
+        ()))
+    (set! r (+ r 1)))
+
+  ; Pick randomized start room and stairs room (guaranteed distinct & connected)
+  (let ((start-room (% (rand-u64) 5))
+        (stairs-room (% (+ start-room (+ 1 (% (rand-u64) 4))) 5)))
+    (set! rg-px (array-get rg-rcx start-room))
+    (set! rg-py (array-get rg-rcy start-room))
+    (assert (= (rg-tile rg-px rg-py) 1) "player must spawn on floor tile")
+
+    (let ((sx (array-get rg-rcx stairs-room))
+          (sy (array-get rg-rcy stairs-room)))
+      (rg-set-tile sx sy 2)
+      (assert (= (rg-tile sx sy) 2) "stairs must be placed on floor"))
+
+    ; Spawn potions & gold in all rooms except start-room
+    (var rm 0)
+    (while (< rm 5)
+      (if (!= rm start-room)
+        (let ((cx (array-get rg-rcx rm))
+              (cy (array-get rg-rcy rm)))
+          (if (= (% (rand-u64) 2) 0)
+            (rg-set-tile (+ cx 1) cy 3) ; potion
+            (rg-set-tile (- cx 1) cy 4))) ; gold
+        ())
+      (set! rm (+ rm 1)))
+
+    ; Spawn enemies (4 + floor, capped at 8) in non-start rooms
+    (let ((ecount (if (< (+ 3 rg-floor) 8) (+ 3 rg-floor) 8)))
+      (var idx 0)
+      (while (< idx ecount)
+        (let ((room (% (+ start-room (+ 1 (% idx 4))) 5))
+              (ex (+ (array-get rg-rcx room) (- (% (rand-u64) 3) 1)))
+              (ey (+ (array-get rg-rcy room) (- (% (rand-u64) 3) 1)))
+              ; Floor 1: Slime (1) & Goblin (2) only; Orc (3) appears from Floor 2+
+              (kind (if (= rg-floor 1)
+                      (+ 1 (% (rand-u64) 2))
+                      (+ 1 (% (+ (rand-u64) rg-floor) 3))))
+              (hp (+ (* kind 3) rg-floor)))
+          (if (and (= (rg-tile ex ey) 1)
+                   (and (= (rg-enemy-at ex ey) -1)
+                        (or (!= ex rg-px) (!= ey rg-py))))
+            (do
+              (array-set! rg-ex idx ex)
+              (array-set! rg-ey idx ey)
+              (array-set! rg-ehp idx hp)
+              (array-set! rg-ekind idx kind))
+            ()))
+        (set! idx (+ idx 1)))))
+
+  (rg-update-fov))
+
+(fn rogue-init () unit
+  (set! rg-map (bytes-new 760))
+  (set! rg-seen (bytes-new 760))
+  (set! rg-ex (array-new 8 0))
+  (set! rg-ey (array-new 8 0))
+  (set! rg-ehp (array-new 8 0))
+  (set! rg-ekind (array-new 8 0))
+  (set! rg-rcx (array-new 5 0))
+  (set! rg-rcy (array-new 5 0))
+  (set! rg-hp 20)
+  (set! rg-max-hp 20)
+  (set! rg-atk 4)
+  (set! rg-gold 0)
+  (set! rg-floor 1)
+  (set! rg-turns 0)
+  (set! rg-steps 0)
+  (set! rg-over 0)
+  (set! rg-move-cd 0)
+  (set! rg-msg 0)
+  (rg-gen-floor))
+
+(fn rg-any-enemy-visible () bool
+  (var i 0)
+  (var vis false)
+  (while (and (< i 8) (not vis))
+    (if (and (> (array-get rg-ekind i) 0)
+             (rg-visible (array-get rg-ex i) (array-get rg-ey i)))
+      (set! vis true)
+      ())
+    (set! i (+ i 1)))
+  vis)
+
+(fn rg-step-enemies () unit
+  (var i 0)
+  (while (< i 8)
+    (let ((kind (array-get rg-ekind i)))
+      (if (> kind 0)
+        (let ((ex (array-get rg-ex i))
+              (ey (array-get rg-ey i))
+              (dx (- rg-px ex))
+              (dy (- rg-py ey))
+              (adx (if (>= dx 0) dx (- 0 dx)))
+              (ady (if (>= dy 0) dy (- 0 dy)))
+              (dist (+ adx ady)))
+          (if (= dist 1)
+            ; Adjacent: attack player! (smoother scaling so deep floors stay tactical)
+            (let ((dmg (+ kind (/ rg-floor 3))))
+              (set! rg-hp (if (> rg-hp dmg) (- rg-hp dmg) 0))
+              (assert (and (>= rg-hp 0) (<= rg-hp rg-max-hp)) "rogue hp invariant")
+              (sfx-play 2 150 100)
+              (if (= rg-hp 0)
+                (do (set! rg-over 1) (set! rg-msg 7))
+                (set! rg-msg 3)))
+            ; Chase if within aggro range 7 AND has line of sight, prioritizing longer axis!
+            (if (and (<= dist 7) (rg-has-los ex ey rg-px rg-py))
+              (let ((sx (if (> dx 0) 1 (if (< dx 0) -1 0)))
+                    (sy (if (> dy 0) 1 (if (< dy 0) -1 0)))
+                    (try-x (+ ex sx))
+                    (try-y (+ ey sy))
+                    (can-x (and (!= sx 0)
+                                (and (> (rg-tile try-x ey) 0) (= (rg-enemy-at try-x ey) -1))))
+                    (can-y (and (!= sy 0)
+                                (and (> (rg-tile ex try-y) 0) (= (rg-enemy-at ex try-y) -1)))))
+                (if (>= adx ady)
+                  (if can-x
+                    (array-set! rg-ex i try-x)
+                    (if can-y (array-set! rg-ey i try-y) ()))
+                  (if can-y
+                    (array-set! rg-ey i try-y)
+                    (if can-x (array-set! rg-ex i try-x) ()))))
+              ())))
+        ()))
+    (set! i (+ i 1))))
+
+(fn rg-try-move ((dx i64) (dy i64)) unit
+  (let ((nx (+ rg-px dx))
+        (ny (+ rg-py dy))
+        (tile (rg-tile nx ny)))
+    (if (= tile 0)
+      () ; Wall bump
+      (let ((eidx (rg-enemy-at nx ny)))
+        (set! rg-turns (+ rg-turns 1))
+        (if (!= eidx -1)
+          ; Attack enemy
+          (let ((nhp (- (array-get rg-ehp eidx) rg-atk)))
+            (if (<= nhp 0)
+              (do
+                (array-set! rg-ekind eidx 0)
+                (set! rg-gold (+ rg-gold 25))
+                ; Tactical kill recovery: +3 HP on defeating an enemy (rewards clean 1v1 fights!)
+                (set! rg-hp (if (<= (+ rg-hp 3) rg-max-hp) (+ rg-hp 3) rg-max-hp))
+                (set! rg-msg 2)
+                (sfx-play 1 660 65))
+              (do
+                (array-set! rg-ehp eidx nhp)
+                (set! rg-msg 1)
+                (sfx-play 1 380 45)))
+            (rg-step-enemies))
+          ; Move onto tile (no degenerate walking-regen; recovery comes from kills, potions & stairs!)
+          (do
+            (set! rg-px nx)
+            (set! rg-py ny)
+            (set! rg-steps (+ rg-steps 1))
+            (assert (> (rg-tile rg-px rg-py) 0) "player must never stand on wall")
+            (sfx-play 3 260 15)
+            (assert (and (>= rg-hp 0) (<= rg-hp rg-max-hp)) "rogue hp invariant")
+            (cond
+              ((= tile 2) ; Descend stairs (+1 ATK, +2 max HP, +30% HP recovery)
+                (set! rg-floor (+ rg-floor 1))
+                (set! rg-atk (+ rg-atk 1))
+                (set! rg-max-hp (+ rg-max-hp 2))
+                (let ((heal (/ (* rg-max-hp 3) 10)))
+                  (set! rg-hp (if (<= (+ rg-hp heal) rg-max-hp) (+ rg-hp heal) rg-max-hp)))
+                (set! rg-msg 6)
+                (sfx-play 4 880 110)
+                (rg-gen-floor))
+              ((= tile 3) ; Potion: heals 40% of max HP (scales with depth!)
+                (rg-set-tile nx ny 1)
+                (let ((heal (/ (* rg-max-hp 4) 10)))
+                  (set! rg-hp (if (<= (+ rg-hp heal) rg-max-hp) (+ rg-hp heal) rg-max-hp)))
+                (set! rg-msg 4)
+                (sfx-play 4 740 70)
+                (rg-update-fov)
+                (rg-step-enemies))
+              ((= tile 4) ; Gold
+                (rg-set-tile nx ny 1)
+                (set! rg-gold (+ rg-gold 50))
+                (set! rg-msg 5)
+                (sfx-play 3 988 55)
+                (rg-update-fov)
+                (rg-step-enemies))
+              (else
+                (rg-update-fov)
+                (rg-step-enemies)))))))))
+
+; keys bitmask: 1=Left, 2=Right, 4=Space, 8=Reset, 16=Up, 32=Down
+(fn rogue-step ((keys i64)) unit
+  (if (= (% (/ keys 8) 2) 1)
+    (rogue-init)
+    (if (!= rg-over 0)
+      ()
+      (if (> rg-move-cd 0)
+        (set! rg-move-cd (- rg-move-cd 1))
+        (let ((left (= (% keys 2) 1))
+              (right (= (% (/ keys 2) 2) 1))
+              (up (= (% (/ keys 16) 2) 1))
+              (down (= (% (/ keys 32) 2) 1)))
+          (cond
+            (left  (rg-try-move -1 0) (set! rg-move-cd 7))
+            (right (rg-try-move 1 0)  (set! rg-move-cd 7))
+            (up    (rg-try-move 0 -1) (set! rg-move-cd 7))
+            (down  (rg-try-move 0 1)  (set! rg-move-cd 7))
+            (else ())))))))
+
+(fn rogue-render () unit
+  (fb-clear 6 8 15)
+  ; Top HUD (now includes ATK!)
+  (fb-rect 0 0 320 14 15 23 42)
+  (fb-text 6 3 "FL:" 148 163 184)
+  (fb-number 24 3 rg-floor 196 181 253)
+  (fb-text 46 3 "HP:" 148 163 184)
+  (fb-number 66 3 rg-hp 74 222 128)
+  (fb-text 90 3 "ATK:" 148 163 184)
+  (fb-number 116 3 rg-atk 56 189 248)
+  (fb-text 138 3 "G:" 148 163 184)
+  (fb-number 152 3 rg-gold 251 191 36)
+  (fb-text 214 3 "WASD/ARW ESC:SH" 167 139 250)
+
+  ; Draw 38x20 tile map (8x8 pixels per tile, origin at 8, 18)
+  (var y 0)
+  (while (< y 20)
+    (var x 0)
+    (while (< x 38)
+      (let ((seen (bytes-get rg-seen (rg-idx x y))))
+        (if (= seen 1)
+          (let ((tile (rg-tile x y))
+                (lit (rg-visible x y))
+                (px (+ 8 (* x 8)))
+                (py (+ 18 (* y 8))))
+            (cond
+              ((= tile 0)
+                (if lit
+                  (fb-rect px py 7 7 51 65 85)
+                  (fb-rect px py 7 7 24 32 46)))
+              ((= tile 1)
+                (if lit
+                  (fb-pixel (+ px 3) (+ py 3) 71 85 105)
+                  (fb-pixel (+ px 3) (+ py 3) 30 41 59)))
+              ((= tile 2) ; Stairs >
+                (fb-rect px py 7 7 30 58 138)
+                (fb-char (+ px 1) py 62 56 189 248))
+              ((= tile 3) ; Potion +
+                (fb-char (+ px 1) py 43 74 222 128))
+              (else ; Gold *
+                (fb-char (+ px 1) py 42 251 191 36))))
+          ()))
+      (set! x (+ x 1)))
+    (set! y (+ y 1)))
+
+  ; Draw visible enemies (respects wall Line-of-Sight!)
+  (var e 0)
+  (while (< e 8)
+    (let ((kind (array-get rg-ekind e)))
+      (if (> kind 0)
+        (let ((ex (array-get rg-ex e))
+              (ey (array-get rg-ey e)))
+          (if (rg-visible ex ey)
+            (let ((px (+ 8 (* ex 8)))
+                  (py (+ 18 (* ey 8))))
+              (cond
+                ((= kind 1) (fb-char (+ px 1) py 83 74 222 128))  ; S = Slime
+                ((= kind 2) (fb-char (+ px 1) py 71 245 158 11))  ; G = Goblin
+                (else       (fb-char (+ px 1) py 79 244 63 94)))) ; O = Orc
+            ()))
+        ()))
+    (set! e (+ e 1)))
+
+  ; Draw player @
+  (let ((px (+ 8 (* rg-px 8)))
+        (py (+ 18 (* rg-py 8))))
+    (fb-rect px py 7 7 14 116 144)
+    (fb-rect (+ px 2) (+ py 2) 3 3 248 250 252))
+
+  ; Bottom message log
+  (fb-rect 0 184 320 16 15 23 42)
+  (cond
+    ((= rg-msg 0) (fb-text 6 188 "FIND STAIRS > TO DESCEND! R:NEW SEED" 203 213 225))
+    ((= rg-msg 1) (fb-text 6 188 "YOU STRIKE THE MONSTER!" 251 191 36))
+    ((= rg-msg 2) (fb-text 6 188 "MONSTER SLAIN! +25G  +3 HP" 74 222 128))
+    ((= rg-msg 3) (fb-text 6 188 "OUCH! MONSTER HIT YOU!" 244 63 94))
+    ((= rg-msg 4) (fb-text 6 188 "DRANK POTION! +40% HP" 74 222 128))
+    ((= rg-msg 5) (fb-text 6 188 "FOUND TREASURE! +50 GOLD" 251 191 36))
+    ((= rg-msg 6) (fb-text 6 188 "FLOOR DEEPER! +1 ATK, +2 MAX HP" 56 189 248))
+    (else         (fb-text 6 188 "YOU DIED! PRESS R TO RETRY OR ESC" 244 63 94))))

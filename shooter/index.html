@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>Tane Wasm Shooter (Pure WebAssembly)</title>
+  <style>
+    body {
+      margin: 0;
+      background: #060913;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      gap: 24px;
+    }
+    canvas {
+      background: #0a1020;
+      border: 2px solid #a78bfa;
+      border-radius: 10px;
+      box-shadow: 0 0 36px rgba(167, 139, 250, 0.25);
+    }
+    .panel {
+      width: 280px;
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 10px;
+      padding: 16px;
+    }
+    h1 { font-size: 18px; margin: 0 0 8px; color: #c4b5fd; }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #3b0764;
+      color: #e9d5ff;
+      margin-bottom: 12px;
+    }
+    .stat { display: flex; justify-content: space-between; margin: 6px 0; font-size: 14px; }
+    .val { color: #fbbf24; font-weight: 700; }
+    .seed-row { display: flex; gap: 6px; margin-top: 10px; }
+    input {
+      flex: 1;
+      background: #020617;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-family: inherit;
+    }
+    button {
+      padding: 8px 12px;
+      border: none;
+      border-radius: 6px;
+      background: #a78bfa;
+      color: #1e1b4b;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.full { width: 100%; margin-top: 10px; }
+    .keys { font-size: 12px; color: #cbd5e1; margin-top: 12px; line-height: 1.6; }
+    .meta { font-size: 11px; color: #94a3b8; margin-top: 12px; line-height: 1.6; }
+    code { color: #c4b5fd; }
+  </style>
+</head>
+<body>
+  <canvas id="c" width="480" height="600"></canvas>
+  <div class="panel">
+    <h1>TANE WASM SHOOTER</h1>
+    <div class="badge">Pure Browser WebAssembly (3.7 KB)</div>
+    <div class="stat"><span>SCORE</span><span id="sc" class="val">0</span></div>
+    <div class="stat"><span>SHIELD</span><span id="hp" class="val">3</span></div>
+    <div class="stat"><span>RING HEAD</span><span id="bh" class="val">0 / 16</span></div>
+    <div class="stat"><span>TICK</span><span id="tk" class="val">0</span></div>
+    <div class="stat"><span>FPS</span><span id="fps" class="val">60</span></div>
+
+    <div class="seed-row">
+      <input id="seed" type="number" value="42" title="Deterministic WASI PRNG Seed">
+      <button id="applySeed">Seed Restart</button>
+    </div>
+    <button id="rst" class="full">Restart (R)</button>
+
+    <div class="keys">
+      <b>Controls:</b><br>
+      &larr; / &rarr; or A / D : Move<br>
+      Space / Z : Fire<br>
+      R : Restart (same seed!)
+    </div>
+
+    <div class="meta">
+      <hr style="border-color:#1e293b;margin:12px 0">
+      <b>Powered by Tane v0.3:</b><br>
+      &bull; S-expr + Static Types + Exhaustive <code>match</code><br>
+      &bull; Bounds-checked <code>array</code> ring buffers<br>
+      &bull; Same <code>shooter.wasm</code> runs in browser AND <code>tane test --seeds 1..100</code>!
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    const keys = {};
+    let reqReset = false;
+
+    addEventListener('keydown', e => {
+      keys[e.code] = true;
+      if (['ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+    });
+    addEventListener('keyup', e => { keys[e.code] = false; });
+
+    // SplitMix64 matching Tane's Rust deterministic WASI host!
+    const MASK64 = (1n << 64n) - 1n;
+    let prng = 0n;
+    function resetPrng(seed) {
+      prng = (BigInt(seed) + 0x9E3779B97F4A7C15n) & MASK64;
+    }
+    function nextU64() {
+      prng = (prng + 0x9E3779B97F4A7C15n) & MASK64;
+      let z = prng;
+      z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & MASK64;
+      z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & MASK64;
+      return (z ^ (z >> 31n)) & MASK64;
+    }
+
+    const stars = Array.from({ length: 65 }, () => ({
+      x: Math.random() * 480,
+      y: Math.random() * 600,
+      s: 1 + Math.random() * 2,
+      v: 1 + Math.random() * 2.5
+    }));
+
+    let wasmMemory = null;
+    const wasiImports = {
+      wasi_snapshot_preview1: {
+        fd_write(fd, iovs, iovsLen, nwrittenPtr) {
+          const dv = new DataView(wasmMemory.buffer);
+          let total = 0;
+          const dec = new TextDecoder();
+          for (let i = 0; i < iovsLen; i++) {
+            const ptr = dv.getUint32(iovs + i * 8, true);
+            const len = dv.getUint32(iovs + i * 8 + 4, true);
+            const txt = dec.decode(new Uint8Array(wasmMemory.buffer, ptr, len));
+            console.log('[tane.wasm]', txt.trimEnd());
+            total += len;
+          }
+          dv.setUint32(nwrittenPtr, total, true);
+          return 0;
+        },
+        clock_time_get(id, precision, timePtr) {
+          const dv = new DataView(wasmMemory.buffer);
+          dv.setBigUint64(timePtr, BigInt(Math.floor(performance.now() * 1e6)), true);
+          return 0;
+        },
+        random_get(bufPtr, bufLen) {
+          const out = new Uint8Array(wasmMemory.buffer, bufPtr, bufLen);
+          let i = 0;
+          while (i < bufLen) {
+            let word = nextU64();
+            for (let b = 0; b < 8 && i < bufLen; b++, i++) {
+              out[i] = Number((word >> BigInt(b * 8)) & 0xffn);
+            }
+          }
+          return 0;
+        }
+      }
+    };
+
+    async function start() {
+      const resp = await fetch('shooter.wasm');
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, wasiImports);
+      wasmMemory = instance.exports.memory;
+      const api = instance.exports;
+
+      function restartWithSeed() {
+        const s = Number(document.getElementById('seed').value || 42);
+        resetPrng(s);
+        api['game-init']();
+      }
+
+      document.getElementById('rst').onclick = restartWithSeed;
+      document.getElementById('applySeed').onclick = restartWithSeed;
+      restartWithSeed();
+
+      let lastTs = performance.now();
+      let fpsFrames = 0;
+      let fpsTimer = lastTs;
+
+      function loop(now) {
+        fpsFrames++;
+        if (now - fpsTimer >= 500) {
+          document.getElementById('fps').textContent = Math.round(fpsFrames * 1000 / (now - fpsTimer));
+          fpsFrames = 0;
+          fpsTimer = now;
+        }
+
+        if (keys.KeyR || reqReset) {
+          reqReset = false;
+          keys.KeyR = false;
+          restartWithSeed();
+        } else {
+          let m = 0n;
+          if (keys.ArrowLeft || keys.KeyA) m |= 1n;
+          if (keys.ArrowRight || keys.KeyD) m |= 2n;
+          if (keys.Space || keys.KeyZ) m |= 4n;
+          api['game-step'](m);
+        }
+
+        // Render directly from Wasm exports
+        ctx.fillStyle = '#070b18';
+        ctx.fillRect(0, 0, 480, 600);
+
+        for (const s of stars) {
+          s.y = (s.y + s.v) % 600;
+          ctx.fillStyle = 'rgba(148,163,184,0.45)';
+          ctx.fillRect(s.x, s.y, s.s, s.s);
+        }
+
+        // Bullets (16-slot ring buffer)
+        ctx.fillStyle = '#c4b5fd';
+        ctx.shadowColor = '#a78bfa';
+        ctx.shadowBlur = 10;
+        for (let i = 0; i < 16; i++) {
+          const v = Number(api['get-bullet'](BigInt(i)));
+          if (v !== 0) {
+            const bx = Math.floor(v / 10000) % 10000;
+            const by = v % 10000;
+            ctx.fillRect(bx, by, 6, 16);
+          }
+        }
+        ctx.shadowBlur = 0;
+
+        // Enemies (10-slot pool)
+        for (let i = 0; i < 10; i++) {
+          const v = Number(api['get-enemy'](BigInt(i)));
+          if (v !== 0) {
+            const kind = Math.floor(v / 100000000);
+            const ex = Math.floor(v / 10000) % 10000;
+            const ey = v % 10000;
+            ctx.fillStyle = kind === 1 ? '#f43f5e' : '#f59e0b';
+            ctx.beginPath();
+            ctx.moveTo(ex + 15, ey + 24);
+            ctx.lineTo(ex, ey);
+            ctx.lineTo(ex + 30, ey);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(ex + 12, ey + 6, 6, 6);
+          }
+        }
+
+        // Explosions (10-slot ring buffer)
+        for (let i = 0; i < 10; i++) {
+          const v = Number(api['get-fx'](BigInt(i)));
+          if (v !== 0) {
+            const ttl = Math.floor(v / 100000000);
+            const fx = Math.floor(v / 10000) % 10000;
+            const fy = v % 10000;
+            const r = (13 - ttl) * 3;
+            ctx.strokeStyle = `rgba(251, 191, 36, ${ttl / 12})`;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(fx, fy, r, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+
+        const px = Number(api['get-px']());
+        const hp = Number(api['get-hp']());
+        const score = Number(api['get-score']());
+        const over = Number(api['get-over']());
+        const tick = Number(api['get-tick']());
+        const bhead = Number(api['get-bhead']());
+
+        if (over === 0) {
+          const py = 536;
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath();
+          ctx.moveTo(px + 14, py);
+          ctx.lineTo(px, py + 24);
+          ctx.lineTo(px + 14, py + 18);
+          ctx.lineTo(px + 28, py + 24);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(px + 11, py + 20, 6, 6 + (tick % 4));
+        } else {
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+          ctx.fillRect(0, 0, 480, 600);
+          ctx.fillStyle = '#f43f5e';
+          ctx.font = 'bold 34px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('GAME OVER', 240, 280);
+          ctx.fillStyle = '#e2e8f0';
+          ctx.font = '16px monospace';
+          ctx.fillText('Press R to replay exact same seed', 240, 320);
+        }
+
+        document.getElementById('sc').textContent = score;
+        document.getElementById('hp').textContent = '♥'.repeat(hp) || '0';
+        document.getElementById('bh').textContent = bhead + ' / 16';
+        document.getElementById('tk').textContent = tick;
+
+        requestAnimationFrame(loop);
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    start().catch(err => {
+      console.error(err);
+      alert('Wasm load failed: ' + err);
+    });
+  </script>
+</body>
+</html>

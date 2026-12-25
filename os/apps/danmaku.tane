@@ -1,0 +1,802 @@
+; TaneOS App: Horizontal Bullet-Hell Shooter (run danmaku)
+; Controls: Arrows/WASD or Mouse to move, Space/Z/LeftClick = Shot (hold = Focus Laser),
+;           X/RightClick = Bomb, R = Restart, Esc = Shell
+(import "../kernel.tane")
+
+; 64-entry sine table scaled by 256 (cos(a) = sin((a + 16) % 64))
+(global dm-sin array 0)
+
+; Player state (16 subpixels per pixel)
+(global dm-px i64 0)
+(global dm-py i64 0)
+
+(global dm-prev-px i64 0)
+(global dm-prev-py i64 0)
+(global dm-hp i64 3)
+(global dm-bombs i64 3)
+(global dm-inv i64 0)
+(global dm-shot-cd i64 0)
+(global dm-hold i64 0)
+(global dm-laser i64 0)
+(global dm-bomb-timer i64 0)
+(global dm-bomb-prev i64 0)
+
+; Mouse input state (mx < 0 means keyboard mode)
+(global dm-mx i64 -1)
+(global dm-my i64 0)
+(global dm-mbtns i64 0)
+
+; Score, chain, graze, stage
+(global dm-score i64 0)
+(global dm-chain i64 0)
+(global dm-chain-timer i64 0)
+(global dm-graze i64 0)
+(global dm-tick i64 0)
+(global dm-loop i64 1)
+(global dm-state i64 0) ; 0=stage, 1=boss, 2=clear, 3=gameover
+(global dm-state-timer i64 0)
+
+; Player bullets (64 slots)
+(global dm-pbx array 0)
+(global dm-pby array 0)
+(global dm-pbvx array 0)
+(global dm-pbvy array 0)
+(global dm-pbact array 0)
+
+; Enemy bullets (256 slots)
+(global dm-ebx array 0)
+(global dm-eby array 0)
+(global dm-ebvx array 0)
+(global dm-ebvy array 0)
+(global dm-ebcol array 0) ; 1=pink/red, 2=cyan, 3=yellow, 4=violet
+(global dm-ebact array 0)
+(global dm-ebgrz array 0) ; 1 if already grazed
+(global dm-eb-cursor i64 0)
+
+; Popcorn enemies (16 slots)
+(global dm-ex array 0)
+(global dm-ey array 0)
+(global dm-evx array 0)
+(global dm-evy array 0)
+(global dm-ehp array 0)
+(global dm-ekind array 0) ; 1=fighter, 2=turret
+(global dm-ecd array 0)
+(global dm-eact array 0)
+
+; Boss state
+(global dm-boss-x i64 0)
+(global dm-boss-y i64 0)
+(global dm-boss-vy i64 0)
+(global dm-boss-hp i64 0)
+(global dm-boss-max-hp i64 0)
+(global dm-boss-ang i64 0)
+(global dm-boss-phase i64 1)
+
+(fn dm-init-sin () unit
+  (set! dm-sin (array-new 64 0))
+  ; Quadrant 0 (0..16): sin(k * 2pi / 64) * 256
+  (array-set! dm-sin 0 0)
+  (array-set! dm-sin 1 25)
+  (array-set! dm-sin 2 50)
+  (array-set! dm-sin 3 74)
+  (array-set! dm-sin 4 98)
+  (array-set! dm-sin 5 121)
+  (array-set! dm-sin 6 142)
+  (array-set! dm-sin 7 162)
+  (array-set! dm-sin 8 181)
+  (array-set! dm-sin 9 198)
+  (array-set! dm-sin 10 213)
+  (array-set! dm-sin 11 226)
+  (array-set! dm-sin 12 237)
+  (array-set! dm-sin 13 245)
+  (array-set! dm-sin 14 251)
+  (array-set! dm-sin 15 255)
+  (array-set! dm-sin 16 256)
+  (var i 1)
+  (while (< i 16)
+    (let ((v (array-get dm-sin (- 16 i))))
+      (array-set! dm-sin (+ 16 i) v))
+    (set! i (+ i 1)))
+  (var j 0)
+  (while (< j 32)
+    (let ((v (array-get dm-sin j)))
+      (array-set! dm-sin (+ 32 j) (- 0 v)))
+    (set! j (+ j 1))))
+
+(fn dm-sin-v ((a i64)) i64
+  (let ((idx (% (+ (% a 64) 64) 64)))
+    (array-get dm-sin idx)))
+
+(fn dm-cos-v ((a i64)) i64
+  (dm-sin-v (+ a 16)))
+
+(fn dm-abs ((v i64)) i64
+  (if (< v 0) (- 0 v) v))
+
+(fn dm-path-hits ((x0 i64) (y0 i64) (x1 i64) (y1 i64) (bx i64) (by i64)) bool
+  ; Fast bounding-box reject (44 subpx = ~2.75px core radius)
+  (let ((min-x (- (if (< x0 x1) x0 x1) 44))
+        (max-x (+ (if (> x0 x1) x0 x1) 44))
+        (min-y (- (if (< y0 y1) y0 y1) 44))
+        (max-y (+ (if (> y0 y1) y0 y1) 44)))
+    (if (or (< bx min-x) (or (> bx max-x) (or (< by min-y) (> by max-y))))
+      false
+      (let ((dist (+ (dm-abs (- x1 x0)) (dm-abs (- y1 y0)))))
+        (let ((steps (if (< dist 48) 1 (let ((s (/ dist 40))) (if (> s 16) 16 s)))))
+          (var k 0)
+          (var hit 0)
+          (while (and (<= k steps) (= hit 0))
+            (let ((sx (+ x0 (/ (* (- x1 x0) k) steps)))
+                  (sy (+ y0 (/ (* (- y1 y0) k) steps))))
+              (if (and (< (dm-abs (- bx sx)) 44) (< (dm-abs (- by sy)) 44))
+                (set! hit 1)
+                ()))
+            (set! k (+ k 1)))
+          (= hit 1))))))
+
+(fn dm-clear-pools () unit
+  (var i 0)
+  (while (< i 64)
+    (array-set! dm-pbact i 0)
+    (set! i (+ i 1)))
+  (var j 0)
+  (while (< j 256)
+    (array-set! dm-ebact j 0)
+    (array-set! dm-ebgrz j 0)
+    (set! j (+ j 1)))
+  (var k 0)
+  (while (< k 16)
+    (array-set! dm-eact k 0)
+    (set! k (+ k 1))))
+
+(fn danmaku-set-mouse ((mx i64) (my i64) (btns i64)) unit
+  (set! dm-mx mx)
+  (set! dm-my my)
+  (set! dm-mbtns btns))
+
+(fn danmaku-init () unit
+  (dm-init-sin)
+  (set! dm-pbx (array-new 64 0))
+  (set! dm-pby (array-new 64 0))
+  (set! dm-pbvx (array-new 64 0))
+  (set! dm-pbvy (array-new 64 0))
+  (set! dm-pbact (array-new 64 0))
+
+  (set! dm-ebx (array-new 256 0))
+  (set! dm-eby (array-new 256 0))
+  (set! dm-ebvx (array-new 256 0))
+  (set! dm-ebvy (array-new 256 0))
+  (set! dm-ebcol (array-new 256 0))
+  (set! dm-ebact (array-new 256 0))
+  (set! dm-ebgrz (array-new 256 0))
+  (set! dm-eb-cursor 0)
+
+  (set! dm-ex (array-new 16 0))
+  (set! dm-ey (array-new 16 0))
+  (set! dm-evx (array-new 16 0))
+  (set! dm-evy (array-new 16 0))
+  (set! dm-ehp (array-new 16 0))
+  (set! dm-ekind (array-new 16 0))
+  (set! dm-ecd (array-new 16 0))
+  (set! dm-eact (array-new 16 0))
+
+  (dm-clear-pools)
+  (set! dm-px (* 42 16))
+  (set! dm-py (* 108 16))
+  (set! dm-hp 3)
+  (set! dm-bombs 3)
+  (set! dm-inv 40)
+  (set! dm-shot-cd 0)
+  (set! dm-hold 0)
+  (set! dm-laser 0)
+  (set! dm-bomb-timer 0)
+  (set! dm-bomb-prev 0)
+  (set! dm-score 0)
+  (set! dm-chain 0)
+  (set! dm-chain-timer 0)
+  (set! dm-graze 0)
+  (set! dm-tick 0)
+  (set! dm-loop 1)
+  (set! dm-state 0)
+  (set! dm-state-timer 0)
+  (set! dm-boss-hp 0)
+  (set! dm-boss-max-hp 1200))
+
+(fn dm-add-score ((pts i64)) unit
+  (let ((mult (+ 1 (/ dm-chain 5))))
+    (set! dm-score (+ dm-score (* pts mult)))))
+
+(fn dm-bump-chain () unit
+  (set! dm-chain (+ dm-chain 1))
+  (set! dm-chain-timer 90))
+
+(fn dm-spawn-pb ((x i64) (y i64) (vx i64) (vy i64)) unit
+  (var i 0)
+  (var done 0)
+  (while (and (< i 64) (= done 0))
+    (if (= (array-get dm-pbact i) 0)
+      (do
+        (array-set! dm-pbx i x)
+        (array-set! dm-pby i y)
+        (array-set! dm-pbvx i vx)
+        (array-set! dm-pbvy i vy)
+        (array-set! dm-pbact i 1)
+        (set! done 1))
+      ())
+    (set! i (+ i 1))))
+
+(fn dm-spawn-eb ((x i64) (y i64) (vx i64) (vy i64) (col i64)) unit
+  (let ((idx dm-eb-cursor))
+    (array-set! dm-ebx idx x)
+    (array-set! dm-eby idx y)
+    (array-set! dm-ebvx idx vx)
+    (array-set! dm-ebvy idx vy)
+    (array-set! dm-ebcol idx col)
+    (array-set! dm-ebact idx 1)
+    (array-set! dm-ebgrz idx 0)
+    (set! dm-eb-cursor (% (+ idx 1) 256))))
+
+(fn dm-spawn-eb-ang ((x i64) (y i64) (ang i64) (speed i64) (col i64)) unit
+  ; speed in subpx/frame (e.g. 24..48)
+  (let ((vx (/ (* (dm-cos-v ang) speed) 256))
+        (vy (/ (* (dm-sin-v ang) speed) 256)))
+    (dm-spawn-eb x y vx vy col)))
+
+(fn dm-spawn-eb-aimed ((x i64) (y i64) (speed i64) (spread-y i64) (col i64)) unit
+  (let ((dx (- dm-px x))
+        (dy (+ (- dm-py y) spread-y)))
+    (let ((dist (+ (+ (dm-abs dx) (dm-abs dy)) 1)))
+      (let ((vx (/ (* dx speed) dist))
+            (vy (/ (* dy speed) dist)))
+        (dm-spawn-eb x y vx vy col)))))
+
+(fn dm-spawn-enemy ((x i64) (y i64) (vx i64) (vy i64) (hp i64) (kind i64)) unit
+  (var i 0)
+  (var done 0)
+  (while (and (< i 16) (= done 0))
+    (if (= (array-get dm-eact i) 0)
+      (do
+        (array-set! dm-ex i x)
+        (array-set! dm-ey i y)
+        (array-set! dm-evx i vx)
+        (array-set! dm-evy i vy)
+        (array-set! dm-ehp i hp)
+        (array-set! dm-ekind i kind)
+        (array-set! dm-ecd i 18)
+        (array-set! dm-eact i 1)
+        (set! done 1))
+      ())
+    (set! i (+ i 1))))
+
+(fn dm-trigger-bomb () unit
+  (if (and (> dm-bombs 0) (= dm-bomb-timer 0))
+    (do
+      (set! dm-bombs (- dm-bombs 1))
+      (set! dm-bomb-timer 28)
+      (set! dm-inv 60)
+      (sfx-play 2 180 200)
+      (sfx-play 1 540 120)
+      ; Clear all enemy bullets into score!
+      (var j 0)
+      (while (< j 256)
+        (if (= (array-get dm-ebact j) 1)
+          (do
+            (array-set! dm-ebact j 0)
+            (set! dm-score (+ dm-score 20)))
+          ())
+        (set! j (+ j 1)))
+      ; Damage all active enemies
+      (var k 0)
+      (while (< k 16)
+        (if (= (array-get dm-eact k) 1)
+          (do
+            (array-set! dm-eact k 0)
+            (dm-bump-chain)
+            (dm-add-score 150))
+          ())
+        (set! k (+ k 1)))
+      ; Heavy damage to boss
+      (if (= dm-state 1)
+        (do
+          (set! dm-boss-hp (- dm-boss-hp 180))
+          (if (< dm-boss-hp 0) (set! dm-boss-hp 0) ()))
+        ()))
+    ()))
+
+(fn dm-hurt-player () unit
+  (if (= dm-inv 0)
+    (do
+      (set! dm-hp (- dm-hp 1))
+      (set! dm-inv 75)
+      (set! dm-chain 0)
+      (set! dm-bomb-timer 12)
+      (sfx-play 2 110 180)
+      ; Clear nearby bullets on hit (mercy ring)
+      (var j 0)
+      (while (< j 256)
+        (if (= (array-get dm-ebact j) 1)
+          (let ((dx (dm-abs (- (array-get dm-ebx j) dm-px)))
+                (dy (dm-abs (- (array-get dm-eby j) dm-py))))
+            (if (< (+ dx dy) (* 70 16))
+              (array-set! dm-ebact j 0)
+              ()))
+          ())
+        (set! j (+ j 1)))
+      (if (<= dm-hp 0)
+        (set! dm-state 3)
+        ()))
+    ()))
+
+(fn dm-start-boss () unit
+  (set! dm-state 1)
+  (set! dm-boss-x (* 340 16))
+  (set! dm-boss-y (* 108 16))
+  (set! dm-boss-vy 14)
+  (set! dm-boss-max-hp (+ 900 (* dm-loop 300)))
+  (set! dm-boss-hp dm-boss-max-hp)
+  (set! dm-boss-ang 0)
+  (set! dm-boss-phase 1)
+  (sfx-play 2 220 140)
+  (sfx-play 1 440 140))
+
+(fn dm-step-boss () unit
+  ; Slide boss into arena
+  (if (> dm-boss-x (* 268 16))
+    (set! dm-boss-x (- dm-boss-x 24))
+    (do
+      ; Vertical patrol
+      (set! dm-boss-y (+ dm-boss-y dm-boss-vy))
+      (if (< dm-boss-y (* 46 16))
+        (do (set! dm-boss-y (* 46 16)) (set! dm-boss-vy 14))
+        ())
+      (if (> dm-boss-y (* 166 16))
+        (do (set! dm-boss-y (* 166 16)) (set! dm-boss-vy -14))
+        ())
+
+      ; Phase transitions
+      (let ((p3 (/ dm-boss-max-hp 3))
+            (p2 (/ (* dm-boss-max-hp 2) 3)))
+        (let ((new-phase (if (<= dm-boss-hp p3) 3 (if (<= dm-boss-hp p2) 2 1))))
+          (if (!= new-phase dm-boss-phase)
+            (do
+              (set! dm-boss-phase new-phase)
+              (set! dm-bomb-timer 10)
+              (sfx-play 1 660 120)
+              ; Clear bullets on phase break
+              (var j 0)
+              (while (< j 256)
+                (array-set! dm-ebact j 0)
+                (set! j (+ j 1))))
+            ())))
+
+      ; Bullet hell patterns!
+      (let ((bx (- dm-boss-x (* 12 16)))
+            (by dm-boss-y)
+            (raw-spd (+ 14 (* dm-loop 2))))
+        (let ((spd (if (> raw-spd 24) 24 raw-spd)))
+          (cond
+            ((= dm-boss-phase 1)
+              ; Phase 1: Dual counter-rotating spirals + readable 3-way aimed
+              (if (= (% dm-tick 7) 0)
+                (do
+                  (set! dm-boss-ang (% (+ dm-boss-ang 3) 64))
+                  (dm-spawn-eb-ang bx by dm-boss-ang spd 1)
+                  (dm-spawn-eb-ang bx by (+ dm-boss-ang 32) spd 1)
+                  (dm-spawn-eb-ang bx by (- 64 dm-boss-ang) (+ spd 2) 2)
+                  (dm-spawn-eb-ang bx by (- 96 dm-boss-ang) (+ spd 2) 2))
+                ())
+              (if (= (% dm-tick 44) 0)
+                (do
+                  (dm-spawn-eb-aimed bx by (+ spd 5) -240 3)
+                  (dm-spawn-eb-aimed bx by (+ spd 5) 0 3)
+                  (dm-spawn-eb-aimed bx by (+ spd 5) 240 3))
+                ()))
+            ((= dm-boss-phase 2)
+              ; Phase 2: 16-way rotating rings + readable violet needles
+              (if (= (% dm-tick 28) 0)
+                (do
+                  (set! dm-boss-ang (% (+ dm-boss-ang 2) 64))
+                  (var k 0)
+                  (while (< k 16)
+                    (dm-spawn-eb-ang bx by (+ dm-boss-ang (* k 4)) spd 2)
+                    (set! k (+ k 1))))
+                ())
+              (if (= (% dm-tick 20) 0)
+                (do
+                  (dm-spawn-eb-aimed bx (- by (* 14 16)) (+ spd 6) 0 4)
+                  (dm-spawn-eb-aimed bx (+ by (* 14 16)) (+ spd 6) 0 4))
+                ()))
+            (else
+              ; Phase 3: Dense geometric cross spiral + 5-way aimed (readable speed!)
+              (if (= (% dm-tick 6) 0)
+                (do
+                  (set! dm-boss-ang (% (+ dm-boss-ang 5) 64))
+                  (dm-spawn-eb-ang bx by dm-boss-ang (+ spd 1) 1)
+                  (dm-spawn-eb-ang bx by (+ dm-boss-ang 16) (+ spd 1) 3)
+                  (dm-spawn-eb-ang bx by (+ dm-boss-ang 32) (+ spd 1) 1)
+                  (dm-spawn-eb-ang bx by (+ dm-boss-ang 48) (+ spd 1) 3))
+                ())
+              (if (= (% dm-tick 38) 0)
+                (do
+                  (dm-spawn-eb-aimed bx by (+ spd 5) -420 4)
+                  (dm-spawn-eb-aimed bx by (+ spd 5) -210 4)
+                  (dm-spawn-eb-aimed bx by (+ spd 5) 0 4)
+                  (dm-spawn-eb-aimed bx by (+ spd 5) 210 4)
+                  (dm-spawn-eb-aimed bx by (+ spd 5) 420 4))
+                ())))))))
+
+  ; Check boss defeat
+  (if (<= dm-boss-hp 0)
+    (do
+      (set! dm-score (+ dm-score 5000))
+      (set! dm-state 2)
+      (set! dm-state-timer 65)
+      (set! dm-bomb-timer 24)
+      (sfx-play 1 520 120)
+      (sfx-play 1 780 160)
+      (var j 0)
+      (while (< j 256)
+        (array-set! dm-ebact j 0)
+        (set! j (+ j 1))))
+    ()))
+
+(fn danmaku-step ((keys i64)) unit
+  (set! dm-tick (+ dm-tick 1))
+  ; Restart on R (bit 8)
+  (if (!= (% (/ keys 8) 2) 0)
+    (danmaku-init)
+    (cond
+      ((= dm-state 3) ())
+      ((= dm-state 2)
+        (if (> dm-bomb-timer 0) (set! dm-bomb-timer (- dm-bomb-timer 1)) ())
+        (set! dm-state-timer (- dm-state-timer 1))
+        (if (<= dm-state-timer 0)
+          (do
+            (set! dm-loop (+ dm-loop 1))
+            (set! dm-bombs (+ dm-bombs 1))
+            (set! dm-tick 0)
+            (set! dm-state 0))
+          ()))
+      (else
+        (if (> dm-inv 0) (set! dm-inv (- dm-inv 1)) ())
+        (if (> dm-bomb-timer 0) (set! dm-bomb-timer (- dm-bomb-timer 1)) ())
+        (if (> dm-shot-cd 0) (set! dm-shot-cd (- dm-shot-cd 1)) ())
+        (if (> dm-chain-timer 0)
+          (do
+            (set! dm-chain-timer (- dm-chain-timer 1))
+            (if (= dm-chain-timer 0) (set! dm-chain 0) ()))
+          ())
+
+        (let ((left  (!= (% keys 2) 0))
+              (right (!= (% (/ keys 2) 2) 0))
+              (fire  (!= (% dm-mbtns 2) 0))
+              (up    (!= (% (/ keys 16) 2) 0))
+              (down  (!= (% (/ keys 32) 2) 0))
+              (bomb  (or (!= (% (/ keys 4) 2) 0) (or (!= (% (/ keys 64) 2) 0) (!= (% (/ dm-mbtns 2) 2) 0))))
+              (focus (!= (% (/ keys 128) 2) 0)))
+
+          ; Keyboard cancels mouse override
+          (if (or left (or right (or up down)))
+            (set! dm-mx -1)
+            ())
+
+          ; Focus laser when holding fire >= 10 frames or Shift
+          (if fire
+            (set! dm-hold (+ dm-hold 1))
+            (set! dm-hold 0))
+          (set! dm-laser (if (or fire focus) 1 0))
+
+          ; Bomb trigger (edge-triggered)
+          (if (and bomb (= dm-bomb-prev 0))
+            (dm-trigger-bomb)
+            ())
+          (set! dm-bomb-prev (if bomb 1 0))
+
+          ; Player movement (high speed vs focus slow speed)
+          ; Save previous position for swept path collision (prevents mouse-warp tunneling)
+          (set! dm-prev-px dm-px)
+          (set! dm-prev-py dm-py)
+          ; Player movement: 100% direct mouse tracking, or keyboard (fast / focus slow)
+          (let ((spd (if (= dm-laser 1) 24 44)))
+            (if (>= dm-mx 0)
+              (do
+                (set! dm-px (* dm-mx 16))
+                (set! dm-py (* dm-my 16)))
+              (do
+                (if left  (set! dm-px (- dm-px spd)) ())
+                (if right (set! dm-px (+ dm-px spd)) ())
+                (if up    (set! dm-py (- dm-py spd)) ())
+                (if down  (set! dm-py (+ dm-py spd)) ()))))
+
+          ; Clamp player inside playfield (x: 10..308, y: 24..192)
+          (if (< dm-px (* 10 16))  (set! dm-px (* 10 16)) ())
+          (if (> dm-px (* 308 16)) (set! dm-px (* 308 16)) ())
+          (if (< dm-py (* 24 16))  (set! dm-py (* 24 16)) ())
+          (if (> dm-py (* 192 16)) (set! dm-py (* 192 16)) ())
+
+          ; Fire wide shot (or continuous laser!)
+          ; Auto-shot always active! Hold LeftClick / Space / Shift for focused laser
+          (if (= dm-shot-cd 0)
+            (if (= dm-laser 1)
+              (do
+                ; Focused laser beam damages directly along horizontal ray + rapid needle
+                (set! dm-shot-cd 2)
+                (dm-spawn-pb (+ dm-px (* 10 16)) (- dm-py 32) 136 0)
+                (dm-spawn-pb (+ dm-px (* 10 16)) (+ dm-py 32) 136 0)
+                (if (= (% dm-tick 6) 0) (sfx-play 1 920 18) ()))
+              (do
+                ; 3-way wide spread shot
+                (set! dm-shot-cd 4)
+                (dm-spawn-pb (+ dm-px (* 8 16)) dm-py 120 0)
+                (dm-spawn-pb (+ dm-px (* 6 16)) (- dm-py 48) 116 -22)
+                (dm-spawn-pb (+ dm-px (* 6 16)) (+ dm-py 48) 116 22)
+                (sfx-play 1 740 20)))
+            ()))
+
+        ; Stage waves -> Boss at tick 210
+        (if (= dm-state 0)
+          (do
+            (if (and (< dm-tick 195) (= (% dm-tick 28) 10))
+              (let ((ry (+ 36 (% (rand-u64) 136)))
+                    (kind (if (= (% dm-tick 56) 10) 2 1)))
+                (if (= kind 2)
+                  (dm-spawn-enemy (* 324 16) (* ry 16) -16 0 18 2)
+                  (do
+                    (dm-spawn-enemy (* 324 16) (* ry 16) -28 0 4 1)
+                    (dm-spawn-enemy (* 340 16) (* (+ ry 14) 16) -28 0 4 1))))
+              ())
+            (if (>= dm-tick 210)
+              (dm-start-boss)
+              ()))
+          (dm-step-boss))
+
+        ; Update player bullets & check hits
+        (var i 0)
+        (while (< i 64)
+          (if (= (array-get dm-pbact i) 1)
+            (let ((nx (+ (array-get dm-pbx i) (array-get dm-pbvx i)))
+                  (ny (+ (array-get dm-pby i) (array-get dm-pbvy i))))
+              (if (or (> nx (* 326 16)) (or (< ny (* 16 16)) (> ny (* 204 16))))
+                (array-set! dm-pbact i 0)
+                (do
+                  (array-set! dm-pbx i nx)
+                  (array-set! dm-pby i ny)
+                  (var hit 0)
+                  ; Hit popcorn enemies
+                  (var ei 0)
+                  (while (and (< ei 16) (= hit 0))
+                    (if (= (array-get dm-eact ei) 1)
+                      (let ((dx (dm-abs (- nx (array-get dm-ex ei))))
+                            (dy (dm-abs (- ny (array-get dm-ey ei)))))
+                        (if (and (< dx (* 12 16)) (< dy (* 12 16)))
+                          (do
+                            (set! hit 1)
+                            (array-set! dm-pbact i 0)
+                            (let ((nhp (- (array-get dm-ehp ei) (if (= dm-laser 1) 4 3))))
+                              (if (<= nhp 0)
+                                (do
+                                  (array-set! dm-eact ei 0)
+                                  (dm-bump-chain)
+                                  (dm-add-score 120)
+                                  (sfx-play 2 320 40))
+                                (array-set! dm-ehp ei nhp))))
+                          ()))
+                      ())
+                    (set! ei (+ ei 1)))
+                  ; Hit boss
+                  (if (and (= hit 0) (= dm-state 1))
+                    (let ((dx (dm-abs (- nx dm-boss-x)))
+                          (dy (dm-abs (- ny dm-boss-y))))
+                      (if (and (< dx (* 22 16)) (< dy (* 26 16)))
+                        (do
+                          (array-set! dm-pbact i 0)
+                          (set! dm-boss-hp (- dm-boss-hp (if (= dm-laser 1) 5 3)))
+                          (dm-bump-chain)
+                          (dm-add-score 10))
+                        ()))
+                    ()))))
+            ())
+          (set! i (+ i 1)))
+
+        ; Update popcorn enemies & firing
+        (var ei 0)
+        (while (< ei 16)
+          (if (= (array-get dm-eact ei) 1)
+            (let ((nx (+ (array-get dm-ex ei) (array-get dm-evx ei)))
+                  (ny (+ (array-get dm-ey ei) (array-get dm-evy ei))))
+              (if (< nx (* -20 16))
+                (array-set! dm-eact ei 0)
+                (do
+                  (array-set! dm-ex ei nx)
+                  (array-set! dm-ey ei ny)
+                  (let ((cd (- (array-get dm-ecd ei) 1)))
+                    (if (<= cd 0)
+                      (if (= (array-get dm-ekind ei) 2)
+                        (do
+                          (array-set! dm-ecd ei 38)
+                          (var k 0)
+                          (while (< k 8)
+                            (dm-spawn-eb-ang nx ny (* k 8) 26 2)
+                            (set! k (+ k 1))))
+                        (do
+                          (array-set! dm-ecd ei 34)
+                          (dm-spawn-eb-aimed nx ny 22 0 1)))
+                      (array-set! dm-ecd ei cd))))))
+            ())
+          (set! ei (+ ei 1)))
+
+        ; Update enemy bullets + Graze + Tiny 2x2 core hitbox!
+        (var j 0)
+        (while (< j 256)
+          (if (= (array-get dm-ebact j) 1)
+            (let ((nx (+ (array-get dm-ebx j) (array-get dm-ebvx j)))
+                  (ny (+ (array-get dm-eby j) (array-get dm-ebvy j))))
+              (if (or (< nx (* -8 16)) (or (> nx (* 328 16)) (or (< ny (* 16 16)) (> ny (* 206 16)))))
+                (array-set! dm-ebact j 0)
+                (do
+                  (array-set! dm-ebx j nx)
+                  (array-set! dm-eby j ny)
+                  (let ((dx (dm-abs (- nx dm-px)))
+                        (dy (dm-abs (- ny dm-py))))
+                    ; Tiny core hitbox: 3px radius (48 subpx)
+                    (if (dm-path-hits dm-prev-px dm-prev-py dm-px dm-py nx ny)
+                      (do
+                        (array-set! dm-ebact j 0)
+                        (dm-hurt-player))
+                      ; Graze zone: 12px radius (192 subpx)
+                      (if (and (= (array-get dm-ebgrz j) 0) (and (< dx 192) (< dy 192)))
+                        (do
+                          (array-set! dm-ebgrz j 1)
+                          (set! dm-graze (+ dm-graze 1))
+                          (dm-add-score 25)
+                          (sfx-play 1 1200 12))
+                        ()))))))
+            ())
+          (set! j (+ j 1)))))))
+
+(fn danmaku-render () unit
+  ; Deep space background (flash tint during bomb)
+  (if (> dm-bomb-timer 18)
+    (fb-clear 42 52 88)
+    (fb-clear 8 10 24))
+
+  ; Fast parallax starfield
+  (var si 0)
+  (while (< si 32)
+    (let ((spd (+ 1 (% si 3)))
+          (sx (- 320 (% (+ (* si 53) (* dm-tick spd)) 320)))
+          (sy (+ 20 (% (* si 37) 176)))
+          (br (+ 60 (* spd 45))))
+      (fb-pixel sx sy br br (+ br 30)))
+    (set! si (+ si 1)))
+
+  ; Bomb shockwave ring
+  (if (> dm-bomb-timer 0)
+    (let ((rad (* (- 28 dm-bomb-timer) 11))
+          (cx (/ dm-px 16))
+          (cy (/ dm-py 16)))
+      (fb-rect (- cx rad) (- cy 2) (* rad 2) 4 120 220 255)
+      (fb-rect (- cx 2) (- cy rad) 4 (* rad 2) 120 220 255))
+    ())
+
+  ; Focus Laser beam visual
+  (if (and (= dm-laser 1) (< dm-state 3))
+    (let ((lx (+ (/ dm-px 16) 8))
+          (ly (/ dm-py 16)))
+      (fb-rect lx (- ly 3) (- 320 lx) 7 22 135 80)
+      (fb-rect lx (- ly 1) (- 320 lx) 3 140 245 185))
+    ())
+
+  ; Draw player bullets
+  (var i 0)
+  (while (< i 64)
+    (if (= (array-get dm-pbact i) 1)
+      (let ((bx (/ (array-get dm-pbx i) 16))
+            (by (/ (array-get dm-pby i) 16)))
+        (fb-rect (- bx 3) (- by 1) 7 3 36 195 105)
+        (fb-rect (- bx 1) by 4 1 190 255 215))
+      ())
+    (set! i (+ i 1)))
+
+  ; Draw popcorn enemies
+  (var ei 0)
+  (while (< ei 16)
+    (if (= (array-get dm-eact ei) 1)
+      (let ((ex (/ (array-get dm-ex ei) 16))
+            (ey (/ (array-get dm-ey ei) 16)))
+        (if (= (array-get dm-ekind ei) 2)
+          (do
+            (fb-rect (- ex 8) (- ey 8) 16 16 170 60 210)
+            (fb-rect (- ex 5) (- ey 5) 10 10 240 120 255)
+            (fb-rect (- ex 2) (- ey 2) 4 4 255 255 255))
+          (do
+            (fb-rect (- ex 6) (- ey 5) 12 10 230 95 45)
+            (fb-rect (- ex 8) (- ey 2) 6 4 255 180 60))))
+      ())
+    (set! ei (+ ei 1)))
+
+  ; Draw Boss (HIBACHI-MK1)
+  (if (= dm-state 1)
+    (let ((bx (/ dm-boss-x 16))
+          (by (/ dm-boss-y 16)))
+      ; Armored wings
+      (fb-rect (- bx 16) (- by 24) 32 48 92 28 52)
+      (fb-rect (- bx 20) (- by 14) 38 28 156 42 74)
+      ; Glowing reactor core (color shifts by phase!)
+      (cond
+        ((= dm-boss-phase 1)
+          (fb-rect (- bx 10) (- by 8) 16 16 255 90 120))
+        ((= dm-boss-phase 2)
+          (fb-rect (- bx 10) (- by 8) 16 16 90 220 255))
+        (else
+          (fb-rect (- bx 10) (- by 8) 16 16 255 220 60)))
+      (fb-rect (- bx 5) (- by 4) 8 8 255 255 255)
+      ; Boss HP bar at bottom of screen
+      (fb-rect 20 191 280 5 40 20 30)
+      (let ((w (/ (* dm-boss-hp 280) dm-boss-max-hp)))
+        (fb-rect 20 191 w 5 255 70 110)))
+    ())
+
+  ; Draw Player ship + bright 2x2 core hitbox!
+  (if (and (< dm-state 3) (or (= dm-inv 0) (= (% (/ dm-inv 4) 2) 0)))
+    (let ((px (/ dm-px 16))
+          (py (/ dm-py 16)))
+      (fb-rect (- px 7) (- py 5) 12 10 40 130 220)
+      (fb-rect (- px 4) (- py 3) 12 6 80 200 255)
+      (fb-rect (+ px 6) (- py 1) 4 2 220 245 255)
+      ; Always-visible tiny glowing core hitbox!
+      (fb-rect (- px 1) (- py 1) 3 3 255 80 120)
+      (fb-pixel px py 255 255 255))
+    ())
+
+  ; Draw Enemy Bullets ON TOP (bright white core + vivid halo for maximum readability)
+  (var j 0)
+  (while (< j 256)
+    (if (= (array-get dm-ebact j) 1)
+      (let ((bx (/ (array-get dm-ebx j) 16))
+            (by (/ (array-get dm-eby j) 16))
+            (col (array-get dm-ebcol j)))
+        (cond
+          ((= col 1)
+            (fb-rect (- bx 2) (- by 2) 5 5 255 60 120)
+            (fb-rect (- bx 1) (- by 1) 3 3 255 235 245))
+          ((= col 2)
+            (fb-rect (- bx 2) (- by 2) 5 5 255 115 25)
+            (fb-rect (- bx 1) (- by 1) 3 3 255 245 200))
+          ((= col 3)
+            (fb-rect (- bx 2) (- by 2) 5 5 255 200 40)
+            (fb-rect (- bx 1) (- by 1) 3 3 255 255 220))
+          (else
+            (fb-rect (- bx 2) (- by 1) 6 3 190 90 255)
+            (fb-rect (- bx 1) by 4 1 255 235 255))))
+      ())
+    (set! j (+ j 1)))
+
+  ; Top HUD bar
+  (fb-rect 0 0 320 16 14 16 32)
+  (fb-text 4 4 "SCR:" 150 170 210)
+  (fb-number 28 4 dm-score 255 230 90)
+  (fb-text 82 4 "CHN:" 150 170 210)
+  (fb-number 106 4 dm-chain 120 255 180)
+  (fb-text 138 4 "GRZ:" 150 170 210)
+  (fb-number 162 4 dm-graze 120 220 255)
+  (fb-text 196 4 "HP:" 150 170 210)
+  (fb-number 214 4 dm-hp 255 95 115)
+  (fb-text 234 4 "BMB:" 150 170 210)
+  (fb-number 258 4 dm-bombs 255 190 70)
+  (fb-text 276 4 "L" 180 140 255)
+  (fb-number 284 4 dm-loop 220 180 255)
+
+  ; Overlays
+  (if (= dm-state 3)
+    (do
+      (fb-rect 78 80 164 38 14 14 28)
+      (fb-text 116 88 "GAME OVER" 255 75 95)
+      (fb-text 94 102 "PRESS R TO RETRY" 220 230 250))
+    ())
+  (if (= dm-state 2)
+    (do
+      (fb-rect 68 80 184 38 14 28 24)
+      (fb-text 92 88 "BOSS DESTROYED!" 110 255 170)
+      (fb-text 88 102 "ENTERING NEXT LOOP" 220 245 235))
+    ()))

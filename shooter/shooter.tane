@@ -1,0 +1,246 @@
+; Tane Wasm Shooter (v0.3)
+; Runs directly in the browser as WebAssembly at 60 FPS,
+; AND runs headlessly via `tane test --seeds 1..100` for deterministic verification!
+
+(record Rect
+  (x i64)
+  (y i64)
+  (w i64)
+  (h i64))
+
+(enum ShipDir
+  (Hold)
+  (Left)
+  (Right))
+
+; Persistent game state (Wasm globals)
+(global g-px i64 226)
+(global g-hp i64 3)
+(global g-score i64 0)
+(global g-cooldown i64 0)
+(global g-bhead i64 0)
+(global g-fhead i64 0)
+(global g-tick i64 0)
+(global g-spawn i64 15)
+(global g-over i64 0)
+
+; Bounds-checked entity pools (packed: meta * 100000000 + x * 10000 + y, 0 = inactive)
+(global g-bullets array 0)
+(global g-enemies array 0)
+(global g-fx array 0)
+
+(fn pack-entity ((meta i64) (x i64) (y i64)) i64
+  (let ((cx (if (< x 0) 0 (if (> x 9999) 9999 x)))
+        (cy (if (< y 0) 0 (if (> y 9999) 9999 y)))
+        (cm (if (< meta 1) 1 (if (> meta 999) 999 meta))))
+    (+ (* cm 100000000) (+ (* cx 10000) cy))))
+
+(fn ent-meta ((v i64)) i64 (/ v 100000000))
+(fn ent-x ((v i64)) i64 (% (/ v 10000) 10000))
+(fn ent-y ((v i64)) i64 (% v 10000))
+
+(fn rects-overlap ((a Rect) (b Rect)) bool
+  (and (and (< (.x a) (+ (.x b) (.w b)))
+            (< (.x b) (+ (.x a) (.w a))))
+       (and (< (.y a) (+ (.y b) (.h b)))
+            (< (.y b) (+ (.y a) (.h a))))))
+
+(fn decode-dir ((keys i64)) ShipDir
+  (let ((left (= (% keys 2) 1))
+        (right (= (% (/ keys 2) 2) 1)))
+    (if (and left (not right))
+      (Left)
+      (if (and right (not left))
+        (Right)
+        (Hold)))))
+
+(fn move-ship ((x i64) (dir ShipDir)) i64
+  (let ((nx (match dir
+              ((Hold) x)
+              ((Left) (if (>= (- x 16) 7) (- x 7) 16))
+              ((Right) (if (>= (- 436 x) 7) (+ x 7) 436)))))
+    (assert (and (>= nx 16) (<= nx 436)) "ship position out of playfield bounds")
+    nx))
+
+(fn ring-push ((arr array) (head i64) (val i64)) i64
+  (let ((cap (array-len arr)))
+    (assert (and (>= head 0) (< head cap)) "ring buffer head out of bounds")
+    (array-set! arr head val)
+    (if (< (+ head 1) cap) (+ head 1) 0)))
+
+(fn spawn-fx ((x i64) (y i64)) unit
+  (set! g-fhead (ring-push g-fx g-fhead (pack-entity 12 x y))))
+
+(export-fn game-init () i64
+  (set! g-px 226)
+  (set! g-hp 3)
+  (set! g-score 0)
+  (set! g-cooldown 0)
+  (set! g-bhead 0)
+  (set! g-fhead 0)
+  (set! g-tick 0)
+  (set! g-spawn 15)
+  (set! g-over 0)
+  (set! g-bullets (array-new 16 0))
+  (set! g-enemies (array-new 10 0))
+  (set! g-fx (array-new 10 0))
+  0)
+
+(fn step-bullets () unit
+  (var i 0)
+  (while (< i (array-len g-bullets))
+    (let ((b (array-get g-bullets i)))
+      (if (!= b 0)
+        (let ((bx (ent-x b))
+              (by (ent-y b)))
+          (if (<= by 14)
+            (array-set! g-bullets i 0)
+            (array-set! g-bullets i (pack-entity 1 bx (- by 14)))))
+        ()))
+    (set! i (+ i 1))))
+
+(fn step-spawn-enemy () unit
+  (if (> g-spawn 0)
+    (set! g-spawn (- g-spawn 1))
+    (do
+      (var i 0)
+      (var spawned false)
+      (while (and (< i (array-len g-enemies)) (not spawned))
+        (if (= (array-get g-enemies i) 0)
+          (let ((ex (+ 24 (% (rand-u64) 402)))
+                (kind (+ 1 (% (rand-u64) 3))))
+            (array-set! g-enemies i (pack-entity kind ex 8))
+            (set! spawned true))
+          ())
+        (set! i (+ i 1)))
+      (let ((speed-up (/ g-score 250)))
+        (set! g-spawn (if (< speed-up 16) (- 26 speed-up) 10))))))
+
+(fn step-enemies () unit
+  (let ((ship (Rect g-px 536 28 24)))
+    (var i 0)
+    (while (< i (array-len g-enemies))
+      (let ((e (array-get g-enemies i)))
+        (if (!= e 0)
+          (let ((kind (ent-meta e))
+                (ex0 (ent-x e))
+                (ey (ent-y e))
+                (dy (if (= kind 1) 4 3))
+                (ny (+ ey dy)))
+            (var ex ex0)
+            (var nkind kind)
+            (if (= kind 2)
+              (if (<= (+ ex 2) 438) (set! ex (+ ex 2)) (set! nkind 3))
+              (if (= kind 3)
+                (if (>= ex 14) (set! ex (- ex 2)) (set! nkind 2))
+                ()))
+            (if (>= ny 600)
+              (array-set! g-enemies i 0)
+              (if (rects-overlap ship (Rect ex ny 30 24))
+                (do
+                  (array-set! g-enemies i 0)
+                  (spawn-fx (+ ex 15) (+ ny 12))
+                  (set! g-hp (if (> g-hp 0) (- g-hp 1) 0))
+                  (assert (and (>= g-hp 0) (<= g-hp 3)) "hp invariant violated")
+                  (if (= g-hp 0) (set! g-over 1) ()))
+                (array-set! g-enemies i (pack-entity nkind ex ny)))))
+          ()))
+      (set! i (+ i 1)))))
+
+(fn step-collisions () unit
+  (var bi 0)
+  (while (< bi (array-len g-bullets))
+    (let ((b (array-get g-bullets bi)))
+      (if (!= b 0)
+        (let ((br (Rect (ent-x b) (ent-y b) 6 16)))
+          (var ei 0)
+          (var hit false)
+          (while (and (< ei (array-len g-enemies)) (not hit))
+            (let ((e (array-get g-enemies ei)))
+              (if (!= e 0)
+                (let ((ex (ent-x e))
+                      (ey (ent-y e)))
+                  (if (rects-overlap br (Rect ex ey 30 24))
+                    (do
+                      (array-set! g-bullets bi 0)
+                      (array-set! g-enemies ei 0)
+                      (spawn-fx (+ ex 15) (+ ey 12))
+                      (let ((prev g-score))
+                        (set! g-score (if (<= (+ g-score 100) 999999) (+ g-score 100) 999999))
+                        (assert (>= g-score prev) "score must be monotonic"))
+                      (set! hit true))
+                    ()))
+                ()))
+            (set! ei (+ ei 1))))
+        ()))
+    (set! bi (+ bi 1))))
+
+(fn step-fx () unit
+  (var i 0)
+  (while (< i (array-len g-fx))
+    (let ((f (array-get g-fx i)))
+      (if (!= f 0)
+        (let ((ttl (ent-meta f))
+              (x (ent-x f))
+              (y (ent-y f)))
+          (if (<= ttl 1)
+            (array-set! g-fx i 0)
+            (array-set! g-fx i (pack-entity (- ttl 1) x y))))
+        ()))
+    (set! i (+ i 1))))
+
+; keys bitmask: 1=left, 2=right, 4=fire, 8=reset
+(export-fn game-step ((keys i64)) i64
+  (let ((want-reset (= (% (/ keys 8) 2) 1)))
+    (if want-reset
+      (game-init)
+      (if (!= g-over 0)
+        0
+        (do
+          (set! g-tick (+ g-tick 1))
+          (set! g-px (move-ship g-px (decode-dir keys)))
+          (if (> g-cooldown 0) (set! g-cooldown (- g-cooldown 1)) ())
+          (let ((fire (= (% (/ keys 4) 2) 1)))
+            (if (and fire (= g-cooldown 0))
+              (do
+                (set! g-bhead (ring-push g-bullets g-bhead (pack-entity 1 (+ g-px 11) 524)))
+                (set! g-cooldown 6))
+              ()))
+          (step-bullets)
+          (step-spawn-enemy)
+          (step-enemies)
+          (step-collisions)
+          (step-fx)
+          0)))))
+
+; Exported getters for the browser Canvas renderer
+(export-fn get-px () i64 g-px)
+(export-fn get-hp () i64 g-hp)
+(export-fn get-score () i64 g-score)
+(export-fn get-over () i64 g-over)
+(export-fn get-tick () i64 g-tick)
+(export-fn get-bhead () i64 g-bhead)
+(export-fn get-bullet ((i i64)) i64 (array-get g-bullets i))
+(export-fn get-enemy ((i i64)) i64 (array-get g-enemies i))
+(export-fn get-fx ((i i64)) i64 (array-get g-fx i))
+
+; Headless deterministic simulation entry point for `tane test` and `tane snapshot`!
+(fn main () i64
+  (game-init)
+  (var frame 0)
+  (while (and (< frame 120) (= g-over 0))
+    ; Bot chooses random move + fires every frame
+    (let ((keys (+ 4 (% (rand-u64) 3))))
+      (game-step keys))
+    (set! frame (+ frame 1)))
+  (print "frames=")
+  (print-i64 frame)
+  (print " px=")
+  (print-i64 g-px)
+  (print " hp=")
+  (print-i64 g-hp)
+  (print " score=")
+  (print-i64 g-score)
+  (print " over=")
+  (println-i64 g-over)
+  0)
