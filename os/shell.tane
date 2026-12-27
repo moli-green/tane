@@ -81,7 +81,7 @@
       (sh-println "  RUN PLAT       LAUNCH PLATFORMER GAME")
       (sh-println "  RUN DANMAKU    LAUNCH BULLET-HELL SHOOTER")
       (sh-println "  RUN CHESS      LAUNCH CHESS VS AI")
-      (sh-println "  RUN FPS        LAUNCH APEX-STYLE FPS")
+      (sh-println "  RUN FPS        LAUNCH ARENA RAYCAST FPS")
       (sh-println "  CLEAR          CLEAR SCREEN"))
     ((sh-input-eq "LS")
       (sh-println "README.TXT    128 B   VFS")
