@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <title>TaneOS v0.4 — Deterministic Framebuffer OS</title>
+  <title>TaneOS v0.5 — Deterministic Framebuffer OS</title>
   <style>
     body {
       margin: 0;
@@ -90,7 +90,7 @@
   </div>
 
   <div class="panel">
-    <h1>TaneOS v0.4</h1>
+    <h1>TaneOS v0.5</h1>
     <div class="badge">Pure WASI Wasm + WebAudio SFX</div>
 
     <div class="stat"><span>TASK</span><span id="task" class="val">SHELL</span></div>
@@ -99,10 +99,14 @@
 
     <div class="section">Quick Launch</div>
     <div class="btns">
-      <button class="primary" onclick="sendCmd('run shooter')">run shooter</button>
-      <button class="green" onclick="sendCmd('run mesh')">run mesh</button>
-      <button class="amber" onclick="sendCmd('run rogue')">run rogue</button>
-      <button class="cyan" onclick="sendCmd('run eco')">run eco</button>
+      <button class="primary" onclick="sendCmd('run fps')">run fps</button>
+      <button class="amber" onclick="sendCmd('run chess')">run chess</button>
+      <button class="cyan" onclick="sendCmd('run danmaku')">run danmaku</button>
+      <button class="green" onclick="sendCmd('run eco')">run eco</button>
+      <button onclick="sendCmd('run plat')">run plat</button>
+      <button onclick="sendCmd('run rogue')">run rogue</button>
+      <button onclick="sendCmd('run shooter')">run shooter</button>
+      <button onclick="sendCmd('run mesh')">run mesh</button>
       <button onclick="sendEsc()">ESC (Shell)</button>
       <button id="muteBtn" onclick="toggleMute()">Mute Audio</button>
     </div>
@@ -114,10 +118,10 @@
     </div>
 
     <div class="help">
-      <b>Eco:</b> <code>Space</code> Pause, <code>&larr;</code> +25 Rabbits, <code>&rarr;</code> +10 Wolves, <code>R</code> Reseed<br>
-      <b>Rogue:</b> <code>&larr;&rarr;&uarr;&darr;</code> / <code>WASD</code> Move, <code>R</code> Reset<br>
-      <b>Shooter:</b> <code>&larr;/&rarr;</code> Move, <code>Space</code> Fire<br>
-      <b>Mesh:</b> <code>Space</code> TX, <code>&larr;/&rarr;</code> Loss %
+      <b>FPS:</b> Click to aim, <code>WASD</code> Move/Strafe, <code>LMB</code> Fire, <code>RMB</code> ADS, <code>-/+</code> Sens<br>
+      <b>Chess:</b> Click piece/dest, <code>1/2/3</code> AI Lv, <code>U/W/H</code> Coach<br>
+      <b>Danmaku:</b> Mouse move, <code>Space</code> Bomb<br>
+      <b>Eco / Rogue / Plat:</b> <code>WASD</code>/Arrows, <code>Space</code>, <code>R</code> Reset
     </div>
   </div>
 
@@ -243,6 +247,7 @@
       if (!api) return;
 
       if (e.key === 'Escape') {
+        if (document.pointerLockElement === canvas) return;
         e.preventDefault();
         api['os-key-char'](27n);
         return;
@@ -262,23 +267,46 @@
         }
       } else {
         if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+        if ((task === 7 || task === 8) && e.key.length === 1 && !e.metaKey && !e.ctrlKey) {
+          api['os-key-char'](BigInt(e.key.charCodeAt(0)));
+        }
       }
     });
 
     addEventListener('keyup', e => { keys[e.code] = false; });
 
-    const TASK_NAMES = { 0: 'SHELL', 1: 'SHOOTER.APP', 2: 'MESH.APP', 3: 'ROGUE.APP', 4: 'ECO.APP', 5: 'PLAT.APP', 6: 'DANMAKU.APP' };
+    const TASK_NAMES = { 0: 'SHELL', 1: 'SHOOTER.APP', 2: 'MESH.APP', 3: 'ROGUE.APP', 4: 'ECO.APP', 5: 'PLAT.APP', 6: 'DANMAKU.APP', 7: 'CHESS.APP', 8: 'FPS.APP' };
 
     let mouseBtns = 0;
     function sendMouse(e) {
       if (!api || !api['os-mouse']) return;
+      const locked = document.pointerLockElement === canvas ? 1n : 0n;
+      if (api['os-mouse-delta'] && Number(api['os-task']()) === 8) {
+        if (locked === 1n) {
+          const dx = Math.max(-80, Math.min(80, Math.trunc(e.movementX || 0)));
+          const dy = Math.max(-80, Math.min(80, Math.trunc(e.movementY || 0)));
+          api['os-mouse-delta'](BigInt(dx), BigInt(dy), 1n);
+        } else {
+          api['os-mouse-delta'](0n, 0n, 0n);
+        }
+      }
       const rect = canvas.getBoundingClientRect();
       const mx = Math.max(0, Math.min(319, Math.floor((e.clientX - rect.left) * 320 / rect.width)));
       const my = Math.max(0, Math.min(199, Math.floor((e.clientY - rect.top) * 200 / rect.height)));
       api['os-mouse'](BigInt(mx), BigInt(my), BigInt(mouseBtns));
     }
+    document.addEventListener('pointerlockchange', () => {
+      if (api && api['os-mouse-delta']) {
+        const locked = document.pointerLockElement === canvas ? 1n : 0n;
+        api['os-mouse-delta'](0n, 0n, locked);
+      }
+    });
     canvas.addEventListener('mousemove', sendMouse);
     canvas.addEventListener('mousedown', e => {
+      unlockAudio();
+      if (api && Number(api['os-task']()) === 8 && document.pointerLockElement !== canvas) {
+        canvas.requestPointerLock?.();
+      }
       if (e.button === 0) mouseBtns |= 1;
       if (e.button === 2) mouseBtns |= 2;
       sendMouse(e);
@@ -319,6 +347,8 @@
         if (keys.ArrowDown || keys.KeyS) mask |= 32n;
         if (keys.KeyX) mask |= 64n;
         if (keys.ShiftLeft || keys.ShiftRight) mask |= 128n;
+        if (keys.ArrowLeft) mask |= 256n;
+        if (keys.ArrowRight) mask |= 512n;
 
         api['os-tick'](mask);
 

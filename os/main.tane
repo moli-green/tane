@@ -7,6 +7,8 @@
 (import "apps/eco.tane")
 (import "apps/plat.tane")
 (import "apps/danmaku.tane")
+(import "apps/chess.tane")
+(import "apps/fps.tane")
 
 (export-fn os-init () i64
   (kernel-init)
@@ -17,6 +19,8 @@
   (eco-init)
   (plat-init)
   (danmaku-init)
+  (chess-init)
+  (fps-init)
   0)
 
 (export-fn os-fb-ptr () i64 (bytes-ptr os-fb))
@@ -27,6 +31,12 @@
 
 (export-fn os-mouse ((mx i64) (my i64) (btns i64)) i64
   (danmaku-set-mouse mx my btns)
+  (chess-set-mouse mx my btns)
+  (fps-set-mouse mx my btns)
+  0)
+
+(export-fn os-mouse-delta ((dx i64) (dy i64) (locked i64)) i64
+  (fps-add-mouse-delta dx dy locked)
   0)
 
 (export-fn os-key-char ((ch i64)) i64
@@ -49,6 +59,8 @@
             ((= launch 4) (eco-init)     (switch-task (TaskEco)))
             ((= launch 5) (plat-init)    (switch-task (TaskPlat)))
             ((= launch 6) (danmaku-init) (switch-task (TaskDanmaku)))
+            ((= launch 7) (chess-init)   (switch-task (TaskChess)))
+            ((= launch 8) (fps-init)     (switch-task (TaskFps)))
             (else ())))
         0)
       ((TaskShooter) 0)
@@ -56,7 +68,9 @@
       ((TaskRogue) 0)
       ((TaskEco) 0)
       ((TaskPlat) 0)
-      ((TaskDanmaku) 0))))
+      ((TaskDanmaku) 0)
+      ((TaskChess) (chess-on-key ch) 0)
+      ((TaskFps) (fps-on-key ch) 0))))
 
 (export-fn os-step ((keys i64)) i64
   (set! os-frame (+ os-frame 1))
@@ -67,7 +81,9 @@
     ((TaskRogue) (rogue-step keys) 0)
     ((TaskEco) (eco-step keys) 0)
     ((TaskPlat) (plat-step keys) 0)
-    ((TaskDanmaku) (danmaku-step keys) 0)))
+    ((TaskDanmaku) (danmaku-step keys) 0)
+    ((TaskChess) (chess-step keys) 0)
+    ((TaskFps) (fps-step keys) 0)))
 
 (export-fn os-render () i64
   (match (current-task)
@@ -77,7 +93,9 @@
     ((TaskRogue) (rogue-render) 0)
     ((TaskEco) (eco-render) 0)
     ((TaskPlat) (plat-render) 0)
-    ((TaskDanmaku) (danmaku-render) 0)))
+    ((TaskDanmaku) (danmaku-render) 0)
+    ((TaskChess) (chess-render) 0)
+    ((TaskFps) (fps-render) 0)))
 
 (export-fn os-tick ((keys i64)) i64
   (os-step keys)

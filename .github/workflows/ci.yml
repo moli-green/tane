@@ -24,3 +24,5 @@ jobs:
         run: |
           ./target/release/tane frame os/main.tane --seed 42 --type "run plat" --ticks 5 --json
           ./target/release/tane frame os/main.tane --seed 42 --type "run danmaku" --ticks 10 --json
+          ./target/release/tane frame os/main.tane --seed 42 --type "run chess" --ticks 2 --json
+          ./target/release/tane frame os/main.tane --seed 42 --type "run fps" --ticks 4 --json
