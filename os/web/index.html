@@ -18,12 +18,54 @@
       box-sizing: border-box;
     }
     .monitor {
+      position: relative;
       background: #0f172a;
       border: 2px solid #334155;
       border-radius: 14px;
       padding: 14px;
       box-shadow: 0 0 48px rgba(139, 92, 246, 0.22);
     }
+    #ncdOverlay {
+      display: none;
+      position: absolute;
+      inset: 14px;
+      background: #060a16;
+      border: 2px solid #a855f7;
+      border-radius: 6px;
+      box-sizing: border-box;
+      padding: 12px;
+      color: #e2e8f0;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    #ncdOverlay.active { display: flex; }
+    #ncdCanvas {
+      max-width: 372px;
+      max-height: 372px;
+      width: auto;
+      height: auto;
+      margin: 0 auto;
+      border: 1px solid #4c1d95;
+      border-radius: 4px;
+      background: #020617;
+      image-rendering: auto;
+    }
+    .ncd-meta {
+      flex: 1;
+      height: 372px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      font-size: 11px;
+    }
+    .ncd-title { font-size: 14px; font-weight: 700; color: #c084fc; margin-bottom: 4px; }
+    .ncd-kv { display: flex; justify-content: space-between; margin: 3px 0; border-bottom: 1px dashed #1e293b; padding-bottom: 2px; }
+    .ncd-kv span:last-child { color: #38bdf8; font-weight: 700; }
+    .genome-bars { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; height: 42px; align-items: end; margin: 6px 0; background: #0f172a; padding: 4px; border-radius: 4px; }
+    .g-bar { background: linear-gradient(180deg, #c084fc, #6366f1); border-radius: 2px; min-height: 2px; }
+    .ncd-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .ncd-drop { font-size: 10px; color: #94a3b8; text-align: center; border: 1px dashed #334155; border-radius: 4px; padding: 5px; margin-top: 4px; }
     canvas {
       display: block;
       width: 640px;
@@ -85,8 +127,34 @@
   </style>
 </head>
 <body>
-  <div class="monitor">
+  <div class="monitor" id="monitorBox">
     <canvas id="fb" width="320" height="200"></canvas>
+    <div id="ncdOverlay">
+      <canvas id="ncdCanvas" width="256" height="256"></canvas>
+      <div class="ncd-meta">
+        <div>
+          <div class="ncd-title">NCD5 VIEWER (WASM)</div>
+          <div class="ncd-kv"><span>FILE</span><span id="ncdFile">sample.ncd5</span></div>
+          <div class="ncd-kv"><span>SIZE</span><span id="ncdSize">-</span></div>
+          <div class="ncd-kv"><span>RATIO</span><span id="ncdRatio">-</span></div>
+          <div class="ncd-kv"><span>OUTPUT</span><span id="ncdRes">-</span></div>
+          <div class="ncd-kv"><span>ATOMS</span><span id="ncdAtoms">-</span></div>
+          <div class="ncd-kv"><span>DECODE</span><span id="ncdMs">-</span></div>
+          <div style="font-size:10px;color:#94a3b8;margin-top:6px;">32B GA GENOME (8 FLOATS)</div>
+          <div class="genome-bars" id="genomeBars"></div>
+        </div>
+        <div>
+          <div class="ncd-btns">
+            <button id="btnScale1" class="primary" onclick="setNcdScale(1)">1x</button>
+            <button id="btnScale2" onclick="setNcdScale(2)">2x Super-Res</button>
+            <button onclick="document.getElementById('ncdFileInput').click()">Load .ncd5</button>
+            <button onclick="closeNcdViewer()">ESC (Shell)</button>
+          </div>
+          <input id="ncdFileInput" type="file" accept=".ncd5" style="display:none" onchange="onNcdFilePicked(event)">
+          <div class="ncd-drop">Drop any .ncd5 file here</div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div class="panel">
@@ -107,6 +175,7 @@
       <button onclick="sendCmd('run rogue')">run rogue</button>
       <button onclick="sendCmd('run shooter')">run shooter</button>
       <button onclick="sendCmd('run mesh')">run mesh</button>
+      <button class="primary" style="background:#c084fc;border-color:#c084fc;color:#1e1b4b;" onclick="openNcdViewer()">run view (NCD5)</button>
       <button onclick="sendEsc()">ESC (Shell)</button>
       <button id="muteBtn" onclick="toggleMute()">Mute Audio</button>
     </div>
@@ -220,6 +289,11 @@
 
     window.sendCmd = (cmd) => {
       unlockAudio();
+      if (cmd.trim().toLowerCase() === 'run view' || cmd.trim().toLowerCase() === 'view') {
+        openNcdViewer();
+        return;
+      }
+      if (ncdActive) closeNcdViewer();
       if (!api) return;
       if (Number(api['os-task']()) !== 0) api['os-key-char'](27n);
       for (const ch of cmd) api['os-key-char'](BigInt(ch.charCodeAt(0)));
@@ -228,9 +302,120 @@
 
     window.sendEsc = () => {
       unlockAudio();
+      if (ncdActive) { closeNcdViewer(); return; }
       if (!api) return;
       api['os-key-char'](27n);
     };
+
+    // --- NCD5 Wasm Image Viewer (ncd_dec.wasm) ---
+    let ncdApi = null;
+    let ncdMem = null;
+    let ncdActive = false;
+    let ncdBytes = null;
+    let ncdName = 'sample.ncd5';
+    let ncdScale = 1;
+
+    async function ensureNcdWasm() {
+      if (ncdApi) return;
+      const resp = await fetch('ncd_dec.wasm', { cache: 'no-store' });
+      const buf = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(buf, {});
+      ncdApi = instance.exports;
+      ncdMem = instance.exports.memory;
+    }
+
+    function renderNcdCurrent() {
+      if (!ncdApi || !ncdBytes) return;
+      const inPtr = ncdApi.ncd_in_ptr(ncdBytes.length);
+      new Uint8Array(ncdMem.buffer, inPtr, ncdBytes.length).set(ncdBytes);
+      const t0 = performance.now();
+      const rc = ncdApi.ncd_decode(ncdBytes.length, ncdScale);
+      const dt = performance.now() - t0;
+      if (rc !== 0) {
+        alert('Invalid .ncd5 file (err ' + rc + ')');
+        return;
+      }
+      const w = ncdApi.ncd_out_width();
+      const h = ncdApi.ncd_out_height();
+      const atoms = ncdApi.ncd_active_atoms();
+      const outPtr = ncdApi.ncd_out_ptr();
+      const rgba = new Uint8ClampedArray(ncdMem.buffer, outPtr, w * h * 4);
+      const ncdCanvas = document.getElementById('ncdCanvas');
+      ncdCanvas.width = w;
+      ncdCanvas.height = h;
+      ncdCanvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+
+      const rawOrig = (w / ncdScale) * (h / ncdScale) * 3;
+      document.getElementById('ncdFile').textContent = ncdName;
+      document.getElementById('ncdSize').textContent = ncdBytes.length.toLocaleString() + ' B';
+      document.getElementById('ncdRatio').textContent = (rawOrig / ncdBytes.length).toFixed(1) + 'x';
+      document.getElementById('ncdRes').textContent = w + 'x' + h + ' (' + ncdScale + 'x)';
+      document.getElementById('ncdAtoms').textContent = atoms.toLocaleString();
+      document.getElementById('ncdMs').textContent = dt.toFixed(2) + ' ms';
+
+      const gPtr = ncdApi.ncd_genome_ptr();
+      const genome = new Float32Array(ncdMem.buffer, gPtr, 8);
+      const bars = document.getElementById('genomeBars');
+      bars.innerHTML = '';
+      for (let i = 0; i < 8; i++) {
+        const div = document.createElement('div');
+        div.className = 'g-bar';
+        div.style.height = Math.max(4, Math.round(Math.min(1, Math.max(0, genome[i])) * 34)) + 'px';
+        div.title = 'g[' + i + '] = ' + genome[i].toFixed(3);
+        bars.appendChild(div);
+      }
+      document.getElementById('btnScale1').className = ncdScale === 1 ? 'primary' : '';
+      document.getElementById('btnScale2').className = ncdScale === 2 ? 'primary' : '';
+    }
+
+    window.openNcdViewer = async () => {
+      unlockAudio();
+      await ensureNcdWasm();
+      if (!ncdBytes) {
+        const r = await fetch('sample.ncd5', { cache: 'no-store' });
+        ncdBytes = new Uint8Array(await r.arrayBuffer());
+        ncdName = 'sample.ncd5';
+      }
+      ncdActive = true;
+      document.getElementById('ncdOverlay').classList.add('active');
+      document.getElementById('task').textContent = 'VIEW.APP (NCD5)';
+      renderNcdCurrent();
+    };
+
+    window.closeNcdViewer = () => {
+      ncdActive = false;
+      document.getElementById('ncdOverlay').classList.remove('active');
+    };
+
+    window.setNcdScale = (s) => {
+      ncdScale = s;
+      renderNcdCurrent();
+    };
+
+    window.onNcdFilePicked = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      await ensureNcdWasm();
+      ncdBytes = new Uint8Array(await f.arrayBuffer());
+      ncdName = f.name;
+      ncdActive = true;
+      document.getElementById('ncdOverlay').classList.add('active');
+      renderNcdCurrent();
+    };
+
+    const monitorBox = document.getElementById('monitorBox');
+    monitorBox.addEventListener('dragover', e => { e.preventDefault(); });
+    monitorBox.addEventListener('drop', async e => {
+      e.preventDefault();
+      const f = e.dataTransfer?.files?.[0];
+      if (!f) return;
+      await ensureNcdWasm();
+      ncdBytes = new Uint8Array(await f.arrayBuffer());
+      ncdName = f.name;
+      ncdActive = true;
+      document.getElementById('ncdOverlay').classList.add('active');
+      renderNcdCurrent();
+    });
 
     window.reboot = () => {
       unlockAudio();
@@ -247,6 +432,7 @@
       if (!api) return;
 
       if (e.key === 'Escape') {
+        if (ncdActive) { e.preventDefault(); closeNcdViewer(); return; }
         if (document.pointerLockElement === canvas) return;
         e.preventDefault();
         api['os-key-char'](27n);
@@ -363,7 +549,7 @@
         const fbView = new Uint8ClampedArray(wasmMemory.buffer, fbPtr, 320 * 200 * 4);
         ctx.putImageData(new ImageData(fbView, 320, 200), 0, 0);
 
-        document.getElementById('task').textContent = TASK_NAMES[Number(api['os-task']())] || 'UNKNOWN';
+        document.getElementById('task').textContent = ncdActive ? 'VIEW.APP (NCD5)' : (TASK_NAMES[Number(api['os-task']())] || 'UNKNOWN');
         requestAnimationFrame(frame);
       }
 
