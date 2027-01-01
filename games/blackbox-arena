@@ -1,0 +1,222 @@
+#!/usr/bin/env node
+/**
+ * blackbox-arena: Blind Scientific Discovery Arena for AI Agents.
+ * Runs tane/os/web/blackbox.wasm with deterministic SplitMix64 WASI PRNG
+ * and persists scores + discovery replays to the live 3-node `tane-kv` cluster!
+ */
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const WASM_PATH = path.resolve(__dirname, '../os/web/blackbox.wasm');
+const REPLAY_OUT = path.resolve(__dirname, '../os/web/ai_replay.json');
+
+const MASK64 = (1n << 64n) - 1n;
+function makePrng(seed) {
+  let prng = (BigInt(seed) + 0x9E3779B97F4A7C15n) & MASK64;
+  return function nextU64() {
+    prng = (prng + 0x9E3779B97F4A7C15n) & MASK64;
+    let z = prng;
+    z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & MASK64;
+    z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & MASK64;
+    return (z ^ (z >> 31n)) & MASK64;
+  };
+}
+
+async function loadBlackbox(seed, level) {
+  const nextU64 = makePrng(seed);
+  let mem = null;
+  const wasi = {
+    wasi_snapshot_preview1: {
+      fd_write(fd, iovs, iovsLen, nwrittenPtr) {
+        const dv = new DataView(mem.buffer);
+        let total = 0;
+        for (let i = 0; i < iovsLen; i++) total += dv.getUint32(iovs + i * 8 + 4, true);
+        dv.setUint32(nwrittenPtr, total, true);
+        return 0;
+      },
+      clock_time_get(id, prec, ptr) {
+        new DataView(mem.buffer).setBigUint64(ptr, 0n, true);
+        return 0;
+      },
+      random_get(bufPtr, bufLen) {
+        const out = new Uint8Array(mem.buffer, bufPtr, bufLen);
+        let i = 0;
+        while (i < bufLen) {
+          const w = nextU64();
+          for (let b = 0; b < 8 && i < bufLen; b++, i++) out[i] = Number((w >> BigInt(b * 8)) & 0xffn);
+        }
+        return 0;
+      },
+    },
+  };
+  const bytes = fs.readFileSync(WASM_PATH);
+  const { instance } = await WebAssembly.instantiate(bytes, wasi);
+  mem = instance.exports.memory;
+  instance.exports['bb-wasm-init'](BigInt(level));
+  return instance.exports;
+}
+
+function challengeInputs(level) {
+  if (level === 3 || level === 4) {
+    return [[1,0],[2,0],[5,0],[12,0],[37,0],[64,0],[99,0],[129,0],[170,0],[213,0]];
+  }
+  if (level === 2 || level === 7) {
+    // Sequence starting from reset (0,0) then 9 state transitions (1, u)
+    return [[0,0],[1,1],[1,2],[1,-1],[1,3],[1,0],[0,0],[1,4],[1,-2],[1,5]];
+  }
+  return [[-7,2],[-4,-3],[-1,5],[0,0],[1,3],[2,-4],[4,1],[6,3],[9,-2],[12,4]];
+}
+
+function kvRun(args, inputStr) {
+  const res = spawnSync('tane-kv', args, { input: inputStr, encoding: 'utf8' });
+  try { return JSON.parse((res.stdout || '').trim()); } catch { return { ok: false, raw: res.stdout }; }
+}
+
+function sessionPath(player) {
+  return `/tmp/bb_arena_${player.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const cmd = args[0];
+  const getArg = (flag, def = null) => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && args[idx + 1] !== undefined ? args[idx + 1] : def;
+  };
+
+  if (!cmd || cmd === '--help' || cmd === '-h') {
+    console.log(JSON.stringify({
+      ok: true,
+      name: 'blackbox-arena',
+      commands: [
+        'start --level <1..7> --seed <S> --player <NAME>',
+        'probe --player <NAME> <X> <Y>',
+        'submit --player <NAME> --preds "[p0,...,p9]" [--hypothesis "..."]',
+        'leaderboard'
+      ]
+    }));
+    return;
+  }
+
+  if (cmd === 'leaderboard') {
+    const r = kvRun(['get', 'blackbox/leaderboard']);
+    if (!r.ok) {
+      console.log(JSON.stringify({ ok: true, entries: [] }));
+      return;
+    }
+    let entries = [];
+    try { entries = JSON.parse(r.value); } catch {}
+    console.log(JSON.stringify({ ok: true, rev: r.rev, node: r.node, entries }));
+    return;
+  }
+
+  if (cmd === 'start') {
+    const level = Number(getArg('--level', '1'));
+    const seed = Number(getArg('--seed', '42'));
+    const player = getArg('--player', 'agent');
+    const sess = { level, seed, player, queries: [], challenge_inputs: challengeInputs(level) };
+    fs.writeFileSync(sessionPath(player), JSON.stringify(sess));
+    const desc = {
+      1: 'Hidden 2-input math law f(x, y)',
+      2: 'Hidden stateful machine (x=0 resets state, x=1 feeds input y)',
+      3: 'Hidden 8-bit 1D Cellular Automaton (Wolfram rule 1..254, 1 or 2 steps, x=0..255)',
+      4: 'Hidden 8-bit 1D Cellular Automaton (2 steps, x=0..255)',
+      5: 'Hidden 2-input math law with ~20% measurement noise',
+      6: 'Hidden piecewise phase-transition law f(x, y) switching at secret x >= threshold',
+      7: 'Hidden stateful machine (x=0 reset, x=1 input y) with ~20% measurement noise',
+    }[level] || 'Hidden law';
+    console.log(JSON.stringify({
+      ok: true, cmd: 'start', player, level, seed, max_queries: 15,
+      description: desc, challenge_inputs: sess.challenge_inputs,
+    }));
+    return;
+  }
+
+  if (cmd === 'probe') {
+    const player = getArg('--player', 'agent');
+    const pIdx = args.indexOf('--player');
+    const positional = args.slice(1).filter((_, i) => i !== pIdx - 1 && i !== pIdx);
+    const x = Number(positional[0]);
+    const y = Number(positional[1] ?? 0);
+    const sp = sessionPath(player);
+    if (!fs.existsSync(sp)) {
+      console.log(JSON.stringify({ ok: false, code: 'NO_SESSION', message: 'Run start first' }));
+      process.exit(1);
+    }
+    const sess = JSON.parse(fs.readFileSync(sp, 'utf8'));
+    if (sess.queries.length >= 15) {
+      console.log(JSON.stringify({ ok: false, code: 'BUDGET_EXCEEDED', message: '15/15 queries used' }));
+      process.exit(1);
+    }
+    const bb = await loadBlackbox(sess.seed, sess.level);
+    for (const q of sess.queries) bb['bb-wasm-query'](BigInt(q.x), BigInt(q.y));
+    const ans = Number(bb['bb-wasm-query'](BigInt(x), BigInt(y)));
+    sess.queries.push({ q: sess.queries.length + 1, x, y, ans });
+    fs.writeFileSync(sp, JSON.stringify(sess));
+    console.log(JSON.stringify({
+      ok: true, cmd: 'probe', player, query_num: sess.queries.length,
+      remaining: 15 - sess.queries.length, x, y, ans,
+    }));
+    return;
+  }
+
+  if (cmd === 'submit') {
+    const player = getArg('--player', 'agent');
+    const predsStr = getArg('--preds', '[]');
+    const hypothesis = getArg('--hypothesis', '');
+    const sp = sessionPath(player);
+    const sess = JSON.parse(fs.readFileSync(sp, 'utf8'));
+    const preds = JSON.parse(predsStr);
+    const bb = await loadBlackbox(sess.seed, sess.level);
+    const details = [];
+    let passed = 0;
+    for (let i = 0; i < sess.challenge_inputs.length; i++) {
+      const [cx, cy] = sess.challenge_inputs[i];
+      const truth = Number(bb['bb-wasm-truth'](BigInt(cx), BigInt(cy)));
+      const pred = Number(preds[i]);
+      const ok = pred === truth;
+      if (ok) passed++;
+      details.push({ idx: i, x: cx, y: cy, pred, truth, ok });
+    }
+    const total = sess.challenge_inputs.length;
+    const bonus = sess.level >= 6 ? 500 : (sess.level >= 4 ? 300 : 0);
+    const score = passed === total ? (1000 - sess.queries.length * 40 + bonus) : 0;
+    const rank = passed < total ? 'FAIL' : score >= 1000 ? 'S' : score >= 800 ? 'A' : score >= 600 ? 'B' : 'C';
+
+    const entry = {
+      player, level: sess.level, seed: sess.seed, passed, total,
+      queries: sess.queries.length, score, rank, hypothesis, ts: Math.floor(Date.now() / 1000),
+    };
+
+    // Update live 3-node tane-kv leaderboard via CAS!
+    let lbSaved = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const cur = kvRun(['get', 'blackbox/leaderboard']);
+      let list = [];
+      let rev = 0;
+      if (cur.ok) {
+        rev = cur.rev || 0;
+        try { list = JSON.parse(cur.value); } catch {}
+      }
+      list.push(entry);
+      list.sort((a, b) => b.score - a.score || a.queries - b.queries);
+      list = list.slice(0, 12);
+      const put = kvRun(['put', 'blackbox/leaderboard', '--expected-rev', String(rev)], JSON.stringify(list));
+      if (put.ok) { lbSaved = true; break; }
+    }
+
+    // Save replay for TaneOS `run blackbox` AI Replay Viewer!
+    let replays = [];
+    if (fs.existsSync(REPLAY_OUT)) {
+      try { replays = JSON.parse(fs.readFileSync(REPLAY_OUT, 'utf8')); } catch {}
+    }
+    replays.unshift({ ...entry, trace: sess.queries, challenge: details });
+    replays = replays.slice(0, 6);
+    fs.writeFileSync(REPLAY_OUT, JSON.stringify(replays, null, 2));
+
+    console.log(JSON.stringify({ ok: true, cmd: 'submit', ...entry, leaderboard_saved: lbSaved, details }));
+  }
+}
+
+main().catch(e => { console.log(JSON.stringify({ ok: false, message: String(e) })); process.exit(1); });

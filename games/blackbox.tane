@@ -17,6 +17,7 @@
 (global bb-state0 i64 0)
 (global bb-rule i64 0)
 (global bb-steps i64 1)
+(global bb-thresh i64 0)
 
 (fn bb-abs ((v i64)) i64
   (if (< v 0) (- 0 v) v))
@@ -58,6 +59,7 @@
   (set! bb-c (+ -4 (% (rand-u64) 9)))  ; -4..4
   (set! bb-state0 (+ -3 (% (rand-u64) 7)))
   (set! bb-state bb-state0)
+  (set! bb-thresh (+ -3 (% (rand-u64) 9))) ; -3..5 phase-transition threshold (Level 6)
   (set! bb-steps (if (= level 4) 2 (+ 1 (% (rand-u64) 2))))
   ; Non-degenerate CA rule selection: reroll until probe outputs are not all identical
   (var ok 0)
@@ -126,12 +128,20 @@
     (set! s (+ s 1)))
   g)
 
+; Level 6: Hidden piecewise / phase-transition law (switches rule at secret x >= bb-thresh)
+(fn bb-eval-l6 ((x i64) (y i64)) i64
+  (if (< x bb-thresh)
+    (+ (* bb-a x) (+ y bb-c))
+    (+ (* bb-b y) (- x bb-c))))
+
 (fn bb-eval-true ((x i64) (y i64)) i64
   (cond
     ((= bb-level 1) (bb-eval-l1 x y))
     ((= bb-level 2) (bb-eval-l2 x y))
     ((= bb-level 3) (bb-eval-l3 x))
     ((= bb-level 4) (bb-eval-l3 x))
+    ((= bb-level 6) (bb-eval-l6 x y))
+    ((= bb-level 7) (bb-eval-l2 x y))
     (else           (bb-eval-l1 x y))))
 
 ; Public query API (counts against budget!)
@@ -139,8 +149,8 @@
   (assert (< bb-queries bb-max-queries) "Query budget exceeded!")
   (set! bb-queries (+ bb-queries 1))
   (let ((raw (bb-eval-true x y)))
-    ; Level 5: ~20% measurement noise on queries!
-    (let ((ans (if (and (= bb-level 5) (= (% (rand-u64) 5) 0))
+    ; Level 5 & Level 7: ~20% measurement noise on queries!
+    (let ((ans (if (and (or (= bb-level 5) (= bb-level 7)) (= (% (rand-u64) 5) 0))
                  (let ((err-idx (% (rand-u64) 4)))
                    (+ raw (cond
                             ((= err-idx 0) 3)
@@ -185,7 +195,7 @@
   (print-i64 used-queries)
   (print ") -> ")
   (if (= passed total)
-    (let ((bonus (if (>= bb-level 4) 300 0)))
+    (let ((bonus (cond ((>= bb-level 6) 500) ((>= bb-level 4) 300) (else 0))))
       (let ((score (+ (- 1000 (* used-queries 40)) bonus)))
         (print "SCORE ")
         (print-i64 score)

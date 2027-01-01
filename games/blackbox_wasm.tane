@@ -1,0 +1,24 @@
+; BLACKBOX Wasm Export Wrapper — drives both TaneOS interactive viewer & AI Arena!
+(import "blackbox.tane")
+
+(export-fn bb-wasm-init ((level i64)) i64
+  (bb-init level)
+  0)
+
+(export-fn bb-wasm-query ((x i64) (y i64)) i64
+  (if (>= bb-queries bb-max-queries)
+    -999999
+    (bb-query x y)))
+
+(export-fn bb-wasm-truth ((x i64) (y i64)) i64
+  (bb-eval-true x y))
+
+(export-fn bb-wasm-queries () i64 bb-queries)
+(export-fn bb-wasm-max-queries () i64 bb-max-queries)
+(export-fn bb-wasm-level () i64 bb-level)
+
+(fn main () i64
+  (bb-init 6)
+  (bb-query -5 1)
+  (bb-query 8 2)
+  0)

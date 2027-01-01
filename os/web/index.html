@@ -66,6 +66,33 @@
     .g-bar { background: linear-gradient(180deg, #c084fc, #6366f1); border-radius: 2px; min-height: 2px; }
     .ncd-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
     .ncd-drop { font-size: 10px; color: #94a3b8; text-align: center; border: 1px dashed #334155; border-radius: 4px; padding: 5px; margin-top: 4px; }
+    #bbOverlay {
+      display: none;
+      position: absolute;
+      inset: 14px;
+      background: #060a16;
+      border: 2px solid #22d3ee;
+      border-radius: 6px;
+      box-sizing: border-box;
+      padding: 12px;
+      color: #e2e8f0;
+      flex-direction: column;
+      justify-content: space-between;
+      font-size: 11px;
+    }
+    #bbOverlay.active { display: flex; }
+    .bb-head { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e293b; padding-bottom: 6px; }
+    .bb-title { font-size: 14px; font-weight: 700; color: #22d3ee; }
+    .bb-tabs { display: flex; gap: 6px; }
+    .bb-body { display: grid; grid-template-columns: 1.1fr 1fr; gap: 10px; flex: 1; margin: 8px 0; overflow: hidden; }
+    .bb-box { background: #0f172a; border: 1px solid #1e293b; border-radius: 6px; padding: 8px; overflow-y: auto; }
+    .bb-row { display: flex; justify-content: space-between; align-items: center; padding: 3px 4px; border-bottom: 1px dashed #1e293b; font-size: 11px; }
+    .bb-bits { display: inline-flex; gap: 2px; vertical-align: middle; }
+    .bb-bit { width: 9px; height: 9px; border-radius: 2px; background: #1e293b; display: inline-block; }
+    .bb-bit.on { background: #22d3ee; box-shadow: 0 0 4px #22d3ee; }
+    .bb-bit.out { background: #f59e0b; box-shadow: 0 0 4px #f59e0b; }
+    .bb-rank { display: inline-block; padding: 1px 6px; border-radius: 4px; font-weight: 700; background: #064e3b; color: #34d399; }
+    .bb-foot { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
     canvas {
       display: block;
       width: 640px;
@@ -155,6 +182,65 @@
         </div>
       </div>
     </div>
+    <div id="bbOverlay">
+      <div class="bb-head">
+        <div class="bb-title">BLACKBOX — AI SCIENTIFIC DISCOVERY LAB</div>
+        <div class="bb-tabs">
+          <button id="bbTabReplay" class="cyan" onclick="setBbMode('replay')">AI Replay</button>
+          <button id="bbTabPlay" onclick="setBbMode('play')">Play Lab</button>
+          <button onclick="closeBbOverlay()">ESC</button>
+        </div>
+      </div>
+      <div class="bb-body" id="bbReplayPane">
+        <div class="bb-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="color:#94a3b8;">AI DISCOVERY TRACE</span>
+            <select id="bbReplaySel" onchange="selectBbReplay()" style="background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:11px;padding:2px 4px;"></select>
+          </div>
+          <div id="bbTraceList"></div>
+        </div>
+        <div class="bb-box" style="display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="color:#94a3b8;margin-bottom:4px;">DISCOVERED LAW & SCORE</div>
+            <div id="bbSummary" style="line-height:1.6;"></div>
+          </div>
+          <div id="bbChallengeGrid" style="display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-top:8px;"></div>
+        </div>
+      </div>
+      <div class="bb-body" id="bbPlayPane" style="display:none;">
+        <div class="bb-box">
+          <div style="display:flex;gap:4px;margin-bottom:6px;align-items:center;">
+            <select id="bbLevelSel" style="background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:11px;padding:3px;">
+              <option value="1">Lv1: Math Law</option>
+              <option value="3" selected>Lv3: 1D Cellular Automaton</option>
+              <option value="6">Lv6: Phase Transition</option>
+              <option value="7">Lv7: Noisy State Machine</option>
+            </select>
+            <input id="bbSeedIn" type="number" value="2027" style="width:62px;padding:3px;">
+            <button class="cyan" onclick="bbNewLab()">Reset</button>
+          </div>
+          <div style="display:flex;gap:4px;margin-bottom:6px;align-items:center;">
+            <span>x:</span><input id="bbInX" type="number" value="11" style="width:54px;padding:3px;">
+            <span>y:</span><input id="bbInY" type="number" value="0" style="width:54px;padding:3px;">
+            <button class="primary" onclick="bbDoProbe()">Probe</button>
+          </div>
+          <div id="bbLabMeta" style="color:#94a3b8;font-size:10px;margin-bottom:4px;">Queries: 0 / 15</div>
+          <div id="bbLabLog"></div>
+        </div>
+        <div class="bb-box">
+          <div style="color:#94a3b8;margin-bottom:6px;">VISUALIZER (8-BIT CA / PHASE)</div>
+          <div id="bbViz" style="font-size:11px;line-height:1.7;"></div>
+        </div>
+      </div>
+      <div class="bb-foot">
+        <div style="display:flex;gap:6px;" id="bbReplayBtns">
+          <button class="cyan" onclick="bbStepReplay()">Step +1</button>
+          <button onclick="bbPlayAllReplay()">Show All</button>
+          <button onclick="bbResetReplay()">Reset</button>
+        </div>
+        <div style="color:#94a3b8;font-size:10px;">Engine: blackbox.wasm (3.4 KB Tane WASI)</div>
+      </div>
+    </div>
   </div>
 
   <div class="panel">
@@ -176,6 +262,7 @@
       <button onclick="sendCmd('run shooter')">run shooter</button>
       <button onclick="sendCmd('run mesh')">run mesh</button>
       <button class="primary" style="background:#c084fc;border-color:#c084fc;color:#1e1b4b;" onclick="openNcdViewer()">run view (NCD5)</button>
+      <button class="cyan" onclick="openBbOverlay()">run blackbox</button>
       <button onclick="sendEsc()">ESC (Shell)</button>
       <button id="muteBtn" onclick="toggleMute()">Mute Audio</button>
     </div>
@@ -289,11 +376,17 @@
 
     window.sendCmd = (cmd) => {
       unlockAudio();
-      if (cmd.trim().toLowerCase() === 'run view' || cmd.trim().toLowerCase() === 'view') {
+      const lc = cmd.trim().toLowerCase();
+      if (lc === 'run view' || lc === 'view') {
         openNcdViewer();
         return;
       }
+      if (lc === 'run blackbox' || lc === 'blackbox') {
+        openBbOverlay();
+        return;
+      }
       if (ncdActive) closeNcdViewer();
+      if (bbActive) closeBbOverlay();
       if (!api) return;
       if (Number(api['os-task']()) !== 0) api['os-key-char'](27n);
       for (const ch of cmd) api['os-key-char'](BigInt(ch.charCodeAt(0)));
@@ -303,8 +396,183 @@
     window.sendEsc = () => {
       unlockAudio();
       if (ncdActive) { closeNcdViewer(); return; }
+      if (bbActive) { closeBbOverlay(); return; }
       if (!api) return;
       api['os-key-char'](27n);
+    };
+
+    // --- BLACKBOX Interactive Lab & AI Replay (blackbox.wasm + ai_replay.json) ---
+    let bbActive = false;
+    let bbReplays = [];
+    let bbCurReplayIdx = 0;
+    let bbReplayStep = 0;
+    let bbWasmBytes = null;
+    let bbLabApi = null;
+    let bbLabLevel = 3;
+    let bbLabLog = [];
+
+    function bitsHtml(val, cls) {
+      let s = '<span class="bb-bits">';
+      for (let b = 7; b >= 0; b--) {
+        const on = ((val >> b) & 1) === 1;
+        s += `<span class="bb-bit ${on ? cls : ''}"></span>`;
+      }
+      return s + '</span>';
+    }
+
+    function renderBbReplay() {
+      const r = bbReplays[bbCurReplayIdx];
+      if (!r) return;
+      const list = document.getElementById('bbTraceList');
+      list.innerHTML = '';
+      const shown = r.trace.slice(0, bbReplayStep);
+      for (const q of shown) {
+        const row = document.createElement('div');
+        row.className = 'bb-row';
+        if (r.level === 3 || r.level === 4) {
+          row.innerHTML = `<span>Q#${q.q} ${bitsHtml(q.x, 'on')} (${q.x})</span><span>&rarr; ${bitsHtml(q.ans, 'out')} (${q.ans})</span>`;
+        } else {
+          row.innerHTML = `<span>Q#${q.q} f(${q.x}, ${q.y})</span><span style="color:#fbbf24;font-weight:700;">&rarr; ${q.ans}</span>`;
+        }
+        list.appendChild(row);
+      }
+      const done = bbReplayStep >= r.trace.length;
+      document.getElementById('bbSummary').innerHTML =
+        `<div><b>Player:</b> ${r.player} &nbsp; <span class="bb-rank">RANK ${r.rank}</span></div>` +
+        `<div><b>Level ${r.level}</b> (seed ${r.seed}) &nbsp; <b>Queries:</b> ${shown.length}/${r.trace.length} (budget 15)</div>` +
+        `<div><b>Score:</b> <span style="color:#fbbf24;font-weight:700;">${r.score}</span> (${r.passed}/${r.total} unseen tests)</div>` +
+        `<div style="margin-top:6px;padding:6px;background:#020617;border-radius:4px;color:#7dd3fc;">${done ? (r.hypothesis || '(deduced)') : 'Stepping through AI probes...'}</div>`;
+
+      const cg = document.getElementById('bbChallengeGrid');
+      cg.innerHTML = '';
+      if (done && r.challenge) {
+        for (const c of r.challenge) {
+          const d = document.createElement('div');
+          d.style.cssText = 'background:#022c22;border:1px solid #10b981;border-radius:4px;padding:3px;text-align:center;font-size:10px;color:#6ee7b7;';
+          d.textContent = `#${c.idx + 1} OK`;
+          d.title = `(${c.x},${c.y}) -> ${c.truth}`;
+          cg.appendChild(d);
+        }
+      }
+    }
+
+    window.selectBbReplay = () => {
+      bbCurReplayIdx = Number(document.getElementById('bbReplaySel').value || 0);
+      bbReplayStep = bbReplays[bbCurReplayIdx]?.trace?.length || 0;
+      renderBbReplay();
+    };
+    window.bbStepReplay = () => {
+      const r = bbReplays[bbCurReplayIdx];
+      if (!r) return;
+      bbReplayStep = Math.min(r.trace.length, bbReplayStep + 1);
+      renderBbReplay();
+    };
+    window.bbPlayAllReplay = () => {
+      const r = bbReplays[bbCurReplayIdx];
+      if (!r) return;
+      bbReplayStep = r.trace.length;
+      renderBbReplay();
+    };
+    window.bbResetReplay = () => { bbReplayStep = 0; renderBbReplay(); };
+
+    window.setBbMode = (mode) => {
+      const isR = mode === 'replay';
+      document.getElementById('bbReplayPane').style.display = isR ? 'grid' : 'none';
+      document.getElementById('bbPlayPane').style.display = isR ? 'none' : 'grid';
+      document.getElementById('bbReplayBtns').style.visibility = isR ? 'visible' : 'hidden';
+      document.getElementById('bbTabReplay').className = isR ? 'cyan' : '';
+      document.getElementById('bbTabPlay').className = isR ? '' : 'cyan';
+      if (!isR && !bbLabApi) bbNewLab();
+    };
+
+    window.bbNewLab = async () => {
+      if (!bbWasmBytes) {
+        const resp = await fetch('blackbox.wasm', { cache: 'no-store' });
+        bbWasmBytes = await resp.arrayBuffer();
+      }
+      bbLabLevel = Number(document.getElementById('bbLevelSel').value || 3);
+      const seed = Number(document.getElementById('bbSeedIn').value || 2027);
+      let p = (BigInt(seed) + 0x9E3779B97F4A7C15n) & MASK64;
+      const nxt = () => {
+        p = (p + 0x9E3779B97F4A7C15n) & MASK64;
+        let z = p;
+        z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & MASK64;
+        z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & MASK64;
+        return (z ^ (z >> 31n)) & MASK64;
+      };
+      let bMem = null;
+      const { instance } = await WebAssembly.instantiate(bbWasmBytes, {
+        wasi_snapshot_preview1: {
+          fd_write(fd, iovs, len, nw) {
+            const dv = new DataView(bMem.buffer);
+            let t = 0; for (let i = 0; i < len; i++) t += dv.getUint32(iovs + i * 8 + 4, true);
+            dv.setUint32(nw, t, true); return 0;
+          },
+          clock_time_get(id, pr, ptr) { new DataView(bMem.buffer).setBigUint64(ptr, 0n, true); return 0; },
+          random_get(ptr, len) {
+            const out = new Uint8Array(bMem.buffer, ptr, len);
+            let i = 0; while (i < len) { const w = nxt(); for (let b = 0; b < 8 && i < len; b++, i++) out[i] = Number((w >> BigInt(b * 8)) & 0xffn); }
+            return 0;
+          }
+        }
+      });
+      bMem = instance.exports.memory;
+      bbLabApi = instance.exports;
+      bbLabApi['bb-wasm-init'](BigInt(bbLabLevel));
+      bbLabLog = [];
+      document.getElementById('bbLabMeta').textContent = `Level ${bbLabLevel} (seed ${seed}) — Queries: 0 / 15`;
+      document.getElementById('bbLabLog').innerHTML = '';
+      document.getElementById('bbViz').innerHTML = '<span style="color:#94a3b8;">Enter (x, y) and click Probe to observe the hidden black box!</span>';
+    };
+
+    window.bbDoProbe = () => {
+      if (!bbLabApi) return;
+      const x = Number(document.getElementById('bbInX').value || 0);
+      const y = Number(document.getElementById('bbInY').value || 0);
+      const ans = Number(bbLabApi['bb-wasm-query'](BigInt(x), BigInt(y)));
+      if (ans === -999999) { alert('Query budget (15) reached!'); return; }
+      const qn = Number(bbLabApi['bb-wasm-queries']());
+      bbLabLog.push({ q: qn, x, y, ans });
+      document.getElementById('bbLabMeta').textContent = `Level ${bbLabLevel} — Queries: ${qn} / 15`;
+      const logEl = document.getElementById('bbLabLog');
+      const row = document.createElement('div');
+      row.className = 'bb-row';
+      row.innerHTML = `<span>Q#${qn} (${x}, ${y})</span><span style="color:#fbbf24;font-weight:700;">&rarr; ${ans}</span>`;
+      logEl.prepend(row);
+      const vizEl = document.getElementById('bbViz');
+      if (bbLabLevel === 3 || bbLabLevel === 4) {
+        vizEl.innerHTML = bbLabLog.slice(-8).map(q =>
+          `<div>Q#${q.q} ${bitsHtml(q.x, 'on')} &rarr; ${bitsHtml(q.ans, 'out')} (${q.ans})</div>`
+        ).join('');
+      } else {
+        vizEl.innerHTML = bbLabLog.slice(-8).map(q =>
+          `<div>Q#${q.q}: x=${q.x}, y=${q.y} &rArr; <b style="color:#22d3ee">${q.ans}</b></div>`
+        ).join('');
+      }
+    };
+
+    window.openBbOverlay = async () => {
+      unlockAudio();
+      if (ncdActive) closeNcdViewer();
+      if (bbReplays.length === 0) {
+        try {
+          const r = await fetch('ai_replay.json', { cache: 'no-store' });
+          bbReplays = await r.json();
+        } catch { bbReplays = []; }
+        const sel = document.getElementById('bbReplaySel');
+        sel.innerHTML = bbReplays.map((r, i) =>
+          `<option value="${i}">${r.player} Lv${r.level} (Rank ${r.rank}, ${r.queries}q)</option>`
+        ).join('');
+      }
+      bbActive = true;
+      document.getElementById('bbOverlay').classList.add('active');
+      setBbMode('replay');
+      selectBbReplay();
+    };
+
+    window.closeBbOverlay = () => {
+      bbActive = false;
+      document.getElementById('bbOverlay').classList.remove('active');
     };
 
     // --- NCD5 Wasm Image Viewer (ncd_dec.wasm) ---
@@ -433,6 +701,7 @@
 
       if (e.key === 'Escape') {
         if (ncdActive) { e.preventDefault(); closeNcdViewer(); return; }
+        if (bbActive) { e.preventDefault(); closeBbOverlay(); return; }
         if (document.pointerLockElement === canvas) return;
         e.preventDefault();
         api['os-key-char'](27n);
@@ -549,7 +818,7 @@
         const fbView = new Uint8ClampedArray(wasmMemory.buffer, fbPtr, 320 * 200 * 4);
         ctx.putImageData(new ImageData(fbView, 320, 200), 0, 0);
 
-        document.getElementById('task').textContent = ncdActive ? 'VIEW.APP (NCD5)' : (TASK_NAMES[Number(api['os-task']())] || 'UNKNOWN');
+        document.getElementById('task').textContent = ncdActive ? 'VIEW.APP (NCD5)' : bbActive ? 'BLACKBOX.APP' : (TASK_NAMES[Number(api['os-task']())] || 'UNKNOWN');
         requestAnimationFrame(frame);
       }
 

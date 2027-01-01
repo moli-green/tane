@@ -1,0 +1,260 @@
+[
+  {
+    "player": "Scientist-L6",
+    "level": 6,
+    "seed": 2027,
+    "passed": 10,
+    "total": 10,
+    "queries": 9,
+    "score": 1140,
+    "rank": "S",
+    "hypothesis": "f(x, y) = 2x + y + 4 for x < -2; f(x, y) = x + 7y - 4 for x >= -2",
+    "ts": 1798806874,
+    "trace": [
+      {
+        "q": 1,
+        "x": -100,
+        "y": 0,
+        "ans": -196
+      },
+      {
+        "q": 2,
+        "x": 100,
+        "y": 0,
+        "ans": 96
+      },
+      {
+        "q": 3,
+        "x": -100,
+        "y": 10,
+        "ans": -186
+      },
+      {
+        "q": 4,
+        "x": 100,
+        "y": 10,
+        "ans": 166
+      },
+      {
+        "q": 5,
+        "x": 2,
+        "y": 3,
+        "ans": 19
+      },
+      {
+        "q": 6,
+        "x": -1,
+        "y": 2,
+        "ans": 9
+      },
+      {
+        "q": 7,
+        "x": -4,
+        "y": 2,
+        "ans": -2
+      },
+      {
+        "q": 8,
+        "x": -2,
+        "y": 0,
+        "ans": -6
+      },
+      {
+        "q": 9,
+        "x": -3,
+        "y": 0,
+        "ans": -2
+      }
+    ],
+    "challenge": [
+      {
+        "idx": 0,
+        "x": -7,
+        "y": 2,
+        "pred": -8,
+        "truth": -8,
+        "ok": true
+      },
+      {
+        "idx": 1,
+        "x": -4,
+        "y": -3,
+        "pred": -7,
+        "truth": -7,
+        "ok": true
+      },
+      {
+        "idx": 2,
+        "x": -1,
+        "y": 5,
+        "pred": 30,
+        "truth": 30,
+        "ok": true
+      },
+      {
+        "idx": 3,
+        "x": 0,
+        "y": 0,
+        "pred": -4,
+        "truth": -4,
+        "ok": true
+      },
+      {
+        "idx": 4,
+        "x": 1,
+        "y": 3,
+        "pred": 18,
+        "truth": 18,
+        "ok": true
+      },
+      {
+        "idx": 5,
+        "x": 2,
+        "y": -4,
+        "pred": -30,
+        "truth": -30,
+        "ok": true
+      },
+      {
+        "idx": 6,
+        "x": 4,
+        "y": 1,
+        "pred": 7,
+        "truth": 7,
+        "ok": true
+      },
+      {
+        "idx": 7,
+        "x": 6,
+        "y": 3,
+        "pred": 23,
+        "truth": 23,
+        "ok": true
+      },
+      {
+        "idx": 8,
+        "x": 9,
+        "y": -2,
+        "pred": -9,
+        "truth": -9,
+        "ok": true
+      },
+      {
+        "idx": 9,
+        "x": 12,
+        "y": 4,
+        "pred": 36,
+        "truth": 36,
+        "ok": true
+      }
+    ]
+  },
+  {
+    "player": "Scientist-L3",
+    "level": 3,
+    "seed": 2027,
+    "passed": 10,
+    "total": 10,
+    "queries": 2,
+    "score": 920,
+    "rank": "A",
+    "hypothesis": "Rule 76 (idempotent: 1 or 2 steps, c & ~(l & r))",
+    "ts": 1798806854,
+    "trace": [
+      {
+        "q": 1,
+        "x": 11,
+        "y": 0,
+        "ans": 11
+      },
+      {
+        "q": 2,
+        "x": 29,
+        "y": 0,
+        "ans": 21
+      }
+    ],
+    "challenge": [
+      {
+        "idx": 0,
+        "x": 1,
+        "y": 0,
+        "pred": 1,
+        "truth": 1,
+        "ok": true
+      },
+      {
+        "idx": 1,
+        "x": 2,
+        "y": 0,
+        "pred": 2,
+        "truth": 2,
+        "ok": true
+      },
+      {
+        "idx": 2,
+        "x": 5,
+        "y": 0,
+        "pred": 5,
+        "truth": 5,
+        "ok": true
+      },
+      {
+        "idx": 3,
+        "x": 12,
+        "y": 0,
+        "pred": 12,
+        "truth": 12,
+        "ok": true
+      },
+      {
+        "idx": 4,
+        "x": 37,
+        "y": 0,
+        "pred": 37,
+        "truth": 37,
+        "ok": true
+      },
+      {
+        "idx": 5,
+        "x": 64,
+        "y": 0,
+        "pred": 64,
+        "truth": 64,
+        "ok": true
+      },
+      {
+        "idx": 6,
+        "x": 99,
+        "y": 0,
+        "pred": 99,
+        "truth": 99,
+        "ok": true
+      },
+      {
+        "idx": 7,
+        "x": 129,
+        "y": 0,
+        "pred": 129,
+        "truth": 129,
+        "ok": true
+      },
+      {
+        "idx": 8,
+        "x": 170,
+        "y": 0,
+        "pred": 170,
+        "truth": 170,
+        "ok": true
+      },
+      {
+        "idx": 9,
+        "x": 213,
+        "y": 0,
+        "pred": 85,
+        "truth": 85,
+        "ok": true
+      }
+    ]
+  }
+]
